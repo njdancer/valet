@@ -6158,9 +6158,19 @@ export class AppService {
         // Save on the agent's page signs it. Messages reads the person's texts, so only the person
         // turns it on, on the agent's page; Mail's, Calendar's and Reminders' follow from items.
         const native = adapterId === BROWSER_ADAPTER_ID ? this.nativeDeclaration(adapterId, tool) : null
+        // Held already, but its switch is from when it did less (an update raised its side effect,
+        // feedback #39). Turning it on again turns it on for every cloud agent that holds it, which
+        // an agent may not ask for (it asks only for itself): the person does, on its page.
+        const stale = (declaration: ToolDeclaration) =>
+          this.remote
+            .remoteClients()
+            .find((c) => c.id === agent)
+            ?.grant?.tools.includes(`${adapterId}.${tool}`) === true &&
+          !this.remote.allows(adapterId, declaration, agent)
         if (native !== null) {
           if (this.remote.allows(adapterId, native, agent))
             return { ok: false, reason: 'already', title: native.title }
+          if (stale(native)) return { ok: false, reason: 'person-only', title: native.title }
           if (!this.remote.canRequestForClient(adapterId, native, agent))
             return { ok: false, reason: 'not-found' }
           return {
@@ -6186,6 +6196,7 @@ export class AppService {
           return { ok: false, reason: 'not-found' }
         if (this.remote.allows(adapterId, declaration, agent))
           return { ok: false, reason: 'already', title: declaration.title }
+        if (stale(declaration)) return { ok: false, reason: 'person-only', title: declaration.title }
         const subject = toolEnableSubject(
           adapter.definition.manifest,
           adapter.hash,
