@@ -429,7 +429,11 @@ async function planLines(ctx: ToolContext, requests: readonly LineRequest[]): Pr
     // adapter can't read means the trolley's item shape isn't the one it expects.
     if (!read.complete) throw new ValetError('tool-run', 'site-changed')
   }
-  const known = new Map<number, ProductTileWire>(read?.tiles ?? [])
+  // A trolley line without a Unit says nothing about how its product is sold (the set-aside buckets'
+  // shapes are unseen live), so its product is looked up like a new one.
+  const known = new Map<number, ProductTileWire>(
+    [...(read?.tiles ?? [])].filter(([, tile]) => (tile.Unit?.trim() ?? '') !== ''),
+  )
   const unknown = requests
     .filter((line) => !empties(line) && !known.has(line.stockcode))
     .map((line) => line.stockcode)
@@ -453,8 +457,9 @@ async function planLines(ctx: ToolContext, requests: readonly LineRequest[]): Pr
     }
     // Not in the site's catalogue: the site wouldn't take it either.
     if (tile === undefined) throw refuse(line.at, 'stockcode', 'not-accepted')
-    const soldBy = soldByOf(tile)
-    // A unit this adapter doesn't know: neither a count nor grams can be trusted to mean it.
+    // A unit this adapter doesn't know, or none at all: neither a count nor grams can be trusted to
+    // mean it. Reading a cart may take a missing unit as "each"; writing one may not.
+    const soldBy = (tile.Unit?.trim() ?? '') === '' ? null : soldByOf(tile)
     if (soldBy === null) throw new ValetError('tool-run', 'site-changed')
     const rule = weightRuleOf(tile)
     if (soldBy === 'weight' && rule !== null) {

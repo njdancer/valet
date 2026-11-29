@@ -1274,6 +1274,26 @@ describe('products sold by weight', () => {
     expect([...missing.events, ...odd.events].filter((e) => e.startsWith('POST'))).toEqual([])
   })
 
+  it('looks up a product whose trolley line has no unit, and refuses one the catalogue gives none', async () => {
+    const before = trolleyWithHam(0.2)
+    delete before.AvailableItems[0].Unit
+    const ctx = new FakeToolContext().on('GET', TROLLEY, json(before)).on('POST', UPDATE, json({}))
+    // The catalogue says it is sold by weight, so a count is refused, not added as kilograms.
+    await expect(
+      addToCart.run(ctx, addToCart.input.parse({ stockcode: DELI_HAM, quantity: 2 })),
+    ).rejects.toMatchObject({
+      issue: { path: ['grams'], reason: 'missing' },
+    })
+    expect(ctx.events).toEqual(['ensure', 'GET /apis/ui/Trolley', lookup(DELI_HAM)])
+    const bare = new FakeToolContext()
+      .on('GET', '/apis/ui/products/*', json([{ Stockcode: 4 }]))
+      .on('POST', UPDATE, json({}))
+    await expect(
+      updateCart.run(bare, updateCart.input.parse({ items: [{ stockcode: 4, quantity: 1, mode: 'set' }] })),
+    ).rejects.toEqual(new ValetError('tool-run', 'site-changed'))
+    expect(bare.events.filter((e) => e.startsWith('POST'))).toEqual([])
+  })
+
   it('looks every new product up in one sorted catalogue read', async () => {
     const ctx = new FakeToolContext().on('POST', UPDATE, json({}))
     await updateCart.run(
