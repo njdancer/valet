@@ -47,7 +47,8 @@ public struct CardDetail: Equatable, Sendable, Identifiable {
 public struct Card: Equatable, Sendable {
   public let requestId: String
   public let digest: String
-  public let kind: ApprovalKind
+  /// Nil for a kind this build doesn't know, shown from the Mac's own card.
+  public let kind: ApprovalKind?
   /// "Install · 1.0.0", "Remote tool"…
   public let kindWord: String
   /// A short reference the Mac shows too: the request id's first four characters, upper case.
@@ -357,6 +358,30 @@ public enum CardModel {
       risks.append((.strong, "A new device could approve requests."))
       row("Code", s.confirmation, .strong)
       details.append(CardDetail(label: "The device calls itself", value: s.deviceName, isClaim: true))
+    case .other:
+      // A kind or field this build doesn't know: the Mac's own card, as it wrote it. Its title and
+      // tones are the Mac's; lines the agent or the adapter wrote are marked as theirs (rule 1).
+      let generic = request.card
+      kindWord = generic?.kindWord ?? "Request"
+      title = generic?.title ?? "A request from Valet"
+      faceIDReason = "Approve request \(String(request.id.prefix(4)).uppercased())"
+      for line in generic?.lines ?? [] {
+        let tone: Tone = line.tone == .strong ? .strong : line.tone == .caution ? .caution : .neutral
+        if let label = line.label {
+          row(label, line.claim ? isolate(line.text) : line.text, tone, claim: line.claim)
+        } else if line.claim {
+          row("It says", isolate(line.text), tone, claim: true)
+        } else {
+          risks.append((tone, line.text))
+        }
+      }
+      // The phone can't judge this one itself, so it rounds up (rule 2) and says why.
+      risks.append((.caution, "This app is older than your Mac, so it shows Valet\u{2019}s short version of this card."))
+      switch generic?.input ?? .plain {
+      case let .choice(offered): choices = offered
+      case .code: needsTypedCode = true
+      case .plain: break
+      }
     }
 
     var macOnly: String? = request.approvableOnPhone ? nil : "Do this on your Mac. A phone can't approve this."

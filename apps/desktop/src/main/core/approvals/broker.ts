@@ -38,6 +38,7 @@ import {
   signedTextSchema,
   verifyDecision,
   verifyEvidence,
+  withCard,
 } from '@valet/core'
 import type { DeviceStore } from './devices'
 import { emptyLedger, type TrustedLedger } from './ledger'
@@ -392,20 +393,24 @@ export class ApprovalBroker {
 
       if (stillWanted !== undefined && !stillWanted()) return { ok: false, reason: 'not-wanted' }
       const now = this.now()
-      const serialized = serializeRequest({
-        v: 1,
-        id: this.newId(),
-        macId: this.macId,
-        kind,
-        tier: KIND_TIER[kind],
-        requester,
-        agentNote: requester.kind === 'agent' ? agentNote : null,
-        subject,
-        createdAt: new Date(now).toISOString(),
-        expiresAt: new Date(now + APPROVAL_TTL_MS[kind]).toISOString(),
-        ...(context === undefined ? {} : { context }),
-        ...(display === undefined ? {} : { display }),
-      } as ApprovalRequest)
+      // Every request carries its own ready-to-show card, so a phone built before this kind (or
+      // this field) existed still shows something the person can read and answer.
+      const serialized = serializeRequest(
+        withCard({
+          v: 1,
+          id: this.newId(),
+          macId: this.macId,
+          kind,
+          tier: KIND_TIER[kind],
+          requester,
+          agentNote: requester.kind === 'agent' ? agentNote : null,
+          subject,
+          createdAt: new Date(now).toISOString(),
+          expiresAt: new Date(now + APPROVAL_TTL_MS[kind]).toISOString(),
+          ...(context === undefined ? {} : { context }),
+          ...(display === undefined ? {} : { display }),
+        } as ApprovalRequest),
+      )
       const id = serialized.request.id
 
       // Audited first: a request that can't be audited isn't made.

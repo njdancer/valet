@@ -491,6 +491,48 @@ export const requestDisplaySchema = z
   })
   .strict()
 
+/**
+ * The card every request carries, ready to show (request-card.ts). A device shows it when it
+ * doesn't know the kind or can't read the subject, so a request added after the device was built
+ * still gets a card the person can read and answer. Signed with the rest of the request. A device
+ * reads only the keys it knows here; anything that changes what an answer means bumps `v`.
+ */
+const cardLine = z
+  .object({
+    label: displayText(40).optional(),
+    text: displayText(300),
+    tone: z.enum(['neutral', 'caution', 'strong']),
+    /** Written by the agent or the adapter's author: shown as theirs, never as a fact. */
+    claim: z.boolean(),
+  })
+  .strict()
+export const requestCardSchema = z
+  .object({
+    v: z.literal(1),
+    kindWord: displayText(40),
+    title: displayText(160),
+    lines: z.array(cardLine).max(30),
+    /** What the person gives with a yes, besides Face ID: nothing, a pick, or a typed code. */
+    input: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('none') }).strict(),
+      z
+        .object({
+          kind: z.literal('choice'),
+          choices: z
+            .array(z.object({ value: z.string().min(1).max(200), label: displayText(120) }).strict())
+            .min(2)
+            .max(50),
+        })
+        .strict(),
+      z.object({ kind: z.literal('code') }).strict(),
+    ]),
+    /** `approvableOn` includes the phone. A hint for the card only: the Mac checks again. */
+    phoneApprovable: z.boolean(),
+  })
+  .strict()
+export type RequestCard = z.infer<typeof requestCardSchema>
+export type RequestCardLine = z.infer<typeof cardLine>
+
 const requestBase = {
   v: z.literal(1),
   id: requestIdSchema,
@@ -519,6 +561,8 @@ const requestBase = {
    * it as "the adapter says", never as a headline.
    */
   display: requestDisplaySchema.optional(),
+  /** The ready-to-show card (above). The Mac fills it for every request it makes. */
+  card: requestCardSchema.optional(),
 }
 
 const requestOf = <K extends ApprovalKind>(kind: K) =>

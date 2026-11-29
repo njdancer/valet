@@ -273,6 +273,28 @@ being made from leaving a second card. Approved anywhere but the Mac's button, t
 the adapter's other versions as `signInstall` does. Mac-only installs (unsandboxed, critical) are
 still sent to no phone.
 
+### The generic card
+
+Every request the broker makes carries `card` (`requestCard` in `packages/core/src/request-card.ts`):
+a kind word, a title, the lines to show with their tone, whether each line is a claim (the agent's
+or the adapter author's words), what a yes needs besides Face ID (nothing, a pick, or the typed
+code), and whether a phone may approve it. It is part of the request text, so the signature covers
+it.
+
+The phone builds its own, richer card for every kind it knows. When it can't read a request whole,
+it shows this card instead: a kind added after the app was built, a new field or a new value in a
+known kind, a new display key. Before (2026-11-29), each of those showed "couldn't read" until the
+app was reinstalled by hand, which happened three times in two days. Now only a request with no
+card the phone can read, or a new `v` of the request or the card, asks for an update.
+
+What the phone still checks on such a request, as strictly as ever: the ids, the times, who asked,
+the agent's note and every piece of the card's text (display text rules). It signs over the same
+digest. Everything else is the Mac's: it checks an answer against the request it made, by its own
+`approvableOn`, choices and consent code, so a phone that misread the card can't make a yes count
+for more than the Mac's own rules allow. The card's `phoneApprovable` is only a hint for the
+button. A change to the card that alters what an answer means bumps the card's `v`; a key added
+to it is skipped by older phones.
+
 ## Asking "is this approved?"
 
 `broker.honoured(kind, matches)` returns true only if some evidence of that kind passes

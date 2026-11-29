@@ -144,6 +144,95 @@ final class PhoneModelTests: XCTestCase {
     XCTAssertEqual(world.mac.events.last, .approved(requestId: entry.id, deviceId: keys.publicKeys.deviceId, choice: nil))
   }
 
+  // MARK: Requests newer than this build
+
+  /// The Mac adds kinds and fields faster than the app is reinstalled: an unknown kind shows the
+  /// card the Mac sent with it, and can be answered, instead of "couldn't read".
+  func testAKindThisBuildDoesntKnowShowsTheMacsCardAndCanBeApproved() async throws {
+    setUp(.quiet)
+    let unreadable = model.unreadable
+    world.mac.ask(.future(id: "9A1Bxxxxxxxxxxxxxxxxxx"))
+    world.relay.drain()
+    time.advance(2)
+    let entry = try XCTUnwrap(card("9A1B"), "an unknown kind still gets a card")
+    XCTAssertEqual(model.unreadable, unreadable)
+    XCTAssertFalse(model.needsUpdate)
+    XCTAssertNil(entry.card.kind)
+    XCTAssertEqual(entry.card.kindWord, "Share")
+    XCTAssertEqual(entry.card.title, "Share a calendar")
+    XCTAssertEqual(entry.card.tone, .strong)
+    XCTAssertEqual(entry.card.riskLine, "Others will see every event in it.")
+    XCTAssertTrue(entry.card.rows.contains { $0.marker == "Calendar" && $0.text == "Family" && !$0.isClaim })
+    XCTAssertTrue(entry.card.rows.contains { $0.marker == "With" && $0.text.contains("sam@example.com") && $0.isClaim })
+    XCTAssertEqual(entry.card.agentWords, "Sharing the family calendar so I can plan pick-ups.")
+    XCTAssertEqual(entry.card.askedBy, "Asked by Claude app", "a display block with a newer key is still read")
+    XCTAssertNil(entry.card.macOnlyReason)
+    XCTAssertFalse(entry.card.faceIDReason.contains("sam@example.com"), "nothing the agent wrote reaches Face ID")
+    XCTAssertEqual(model.approveBlocker(entry.id, readTicked: false, typedCode: nil), .needsReadTick)
+    try await model.approve(entry.id, readTicked: true)
+    world.relay.drain()
+    XCTAssertEqual(card("9A1B")?.state, .approvedHere)
+    XCTAssertEqual(world.mac.events.last, .approved(requestId: entry.id, deviceId: keys.publicKeys.deviceId, choice: nil))
+  }
+
+  func testAnUnknownKindTheMacKeepsForItselfCantBeApprovedHere() async throws {
+    setUp(.quiet)
+    world.mac.ask(.future(id: "9A1Cxxxxxxxxxxxxxxxxxx", phoneApprovable: false))
+    world.relay.drain()
+    time.advance(2)
+    let entry = try XCTUnwrap(card("9A1C"))
+    XCTAssertNotNil(entry.card.macOnlyReason)
+    XCTAssertEqual(model.approveBlocker(entry.id, readTicked: true, typedCode: nil), .macOnly)
+    model.decline(entry.id, note: nil)
+    world.relay.drain()
+    XCTAssertEqual(card("9A1C")?.state, .declinedHere, "declining works for any card")
+  }
+
+  func testAnUnknownKindsPickIsSignedAndChecked() async throws {
+    setUp(.quiet)
+    let choices: JSONValue = .object([("kind", .string("choice")), ("choices", .array([
+      .object([("value", .string("read")), ("label", .string("See events"))]),
+      .object([("value", .string("edit")), ("label", .string("Change events"))]),
+    ]))])
+    world.mac.ask(.future(id: "9A1Dxxxxxxxxxxxxxxxxxx", input: choices))
+    world.relay.drain()
+    time.advance(2)
+    let entry = try XCTUnwrap(card("9A1D"))
+    XCTAssertEqual(entry.card.choices?.map(\.value), ["read", "edit"])
+    try await model.approve(entry.id, readTicked: true, choice: "read")
+    world.relay.drain()
+    XCTAssertEqual(world.mac.events.last, .approved(requestId: entry.id, deviceId: keys.publicKeys.deviceId, choice: "read"))
+  }
+
+  func testAKnownKindWithANewFieldFallsBackToTheMacsCard() throws {
+    setUp(.quiet)
+    var request = FakeRequest.session(id: "9A1Exxxxxxxxxxxxxxxxxx")
+    if case var .object(fields) = request.subject {
+      fields.append(("tabs", .number("3")))
+      request.subject = .object(fields)
+    }
+    request.card = FakeRequest.card(
+      kindWord: "Signed-in session", title: "Let an agent use your signed-in woolworths",
+      lines: [(nil, "For 30 minutes, to build or repair the adapter.", "caution", false)]
+    )
+    world.mac.ask(request)
+    world.relay.drain()
+    let entry = try XCTUnwrap(card("9A1E"))
+    XCTAssertEqual(entry.card.title, "Let an agent use your signed-in woolworths")
+    XCTAssertNil(entry.card.kind, "a subject this build can't read whole is shown from the Mac's card")
+    XCTAssertEqual(entry.card.askedBy, "Asked by Claude Code", "the display block is still read when it can be")
+  }
+
+  func testAnUnknownKindWithNoCardStillAsksForAnUpdate() {
+    setUp(.quiet)
+    var request = FakeRequest.future(id: "9A1Fxxxxxxxxxxxxxxxxxx")
+    request.card = nil
+    world.mac.ask(request)
+    world.relay.drain()
+    XCTAssertNil(card("9A1F"))
+    XCTAssertTrue(model.needsUpdate)
+  }
+
   func testFaceIDFailureSendsNothing() async throws {
     setUp(.install)
     keys.presence = { _ in false }

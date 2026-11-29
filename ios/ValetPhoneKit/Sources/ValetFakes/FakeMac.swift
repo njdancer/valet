@@ -243,7 +243,9 @@ public final class FakeMac {
   public func ask(_ request: FakeRequest, now: Date = Date()) -> String {
     let id = request.id ?? Self.randomId()
     let text = request.text(id: id, macId: macId, now: now)
-    if let parsed = try? ApprovalRequest.parse(try JSON.parse(text)) {
+    // A newer Mac's kind is still pending here: the fake Mac knows it, even if the phone doesn't.
+    if let value = try? JSON.parse(text),
+      let parsed = (try? ApprovalRequest.parse(value)) ?? (try? ApprovalRequest.parseGeneric(value)) {
       pending[id] = (text, Signing.digest(.approvalRequest, text), parsed, request.consentCode)
     }
     send("approval-request", [("requestText", .string(text))])
@@ -343,10 +345,12 @@ public final class FakeMac {
       if case let .setting(s) = entry.request.subject {
         let ok = s.choices.map { choices in choices.contains { $0.value == decision.choice } } ?? (decision.choice == nil)
         guard ok else { return refuse(decision.requestId, "bad-choice") }
+      } else if case let .choice(offered)? = entry.request.card?.input, entry.request.isGeneric {
+        guard offered.contains(where: { $0.value == decision.choice }) else { return refuse(decision.requestId, "bad-choice") }
       } else if decision.choice != nil {
         return refuse(decision.requestId, "bad-choice")
       }
-      if entry.request.kind == .remoteClient {
+      if entry.request.kind == .remoteClient || (entry.request.isGeneric && entry.request.card?.input == .code) {
         guard decision.typedCode != nil, decision.typedCode == entry.code else { return refuse(decision.requestId, "wrong-code") }
       } else if decision.typedCode != nil {
         return refuse(decision.requestId, "wrong-code")

@@ -31,8 +31,11 @@ import {
   pairingReplySchema,
   pairingSealKey,
   parseRequestText,
+  type RequestCard,
   relayAuthPayload,
+  requestCard,
   requestDisplaySchema,
+  type SerializedRequest,
   SIGNING_DOMAINS,
   type SignedText,
   serializeRequest,
@@ -40,6 +43,7 @@ import {
   verifyDecision,
   verifyDeviceRecord,
   verifyPairingChallenge,
+  withCard,
 } from '../src'
 
 const VECTORS = fileURLToPath(
@@ -336,17 +340,75 @@ const DISPLAY_CASES = [
   'שלום',
 ]
 
+/**
+ * Requests from a Mac newer than the phone: a kind it doesn't know, a field or value it doesn't
+ * know, and keys added at the top and inside the card. The phone must show each from its card,
+ * with the same digest, and the Mac-only one must stay Mac only. The last has no card: the phone
+ * can only ask for an update.
+ */
+function futureRequests(serialized: readonly SerializedRequest[]) {
+  const of = (kind: string) => {
+    const found = serialized.find((s) => s.request.kind === kind && !s.text.includes('"mode":"read"'))
+    if (found === undefined) throw new Error(`no ${kind}`)
+    return JSON.parse(found.text) as Record<string, unknown> & { card: Record<string, unknown> }
+  }
+  const entry = (why: string, request: Record<string, unknown>) => {
+    const text = canonicalJson(request)
+    const card = request['card'] as RequestCard | undefined
+    return {
+      why,
+      text,
+      digest: domainDigest(SIGNING_DOMAINS.approvalRequest, text),
+      card:
+        card === undefined
+          ? null
+          : { title: card.title, kindWord: card.kindWord, phoneApprovable: card.phoneApprovable },
+    }
+  }
+  const grant = of('browser-grant')
+  const pair = of('device-pair')
+  const setting = of('setting')
+  const { card: _dropped, ...noCard } = { ...grant, kind: 'browser-share' }
+  return [
+    entry('unknown kind', { ...grant, kind: 'browser-share', subject: { tabs: 3 } }),
+    entry('unknown field in a known kind', {
+      ...grant,
+      subject: { ...(grant['subject'] as object), tabs: 3 },
+    }),
+    entry('unknown value in a known kind', {
+      ...grant,
+      subject: { ...(grant['subject'] as object), mode: 'shared' },
+    }),
+    entry('new keys at the top and in the card', {
+      ...grant,
+      kind: 'browser-share',
+      urgency: 'high',
+      card: {
+        ...grant.card,
+        accent: 'blue',
+        lines: (grant.card['lines'] as object[]).map((l) => ({ ...l, icon: 'globe' })),
+      },
+    }),
+    entry('unknown kind the Mac keeps for itself', { ...pair, kind: 'device-share' }),
+    entry('unknown kind with a pick', { ...setting, kind: 'store-pick', subject: {} }),
+    entry('unknown kind with no card', noCard),
+  ]
+}
+
 function writeVectors(path: string): void {
   const mac = { approval: p256() }
   const phone = { approval: p256(), transport: p256(), agreement: p256() }
   const macId = keyId(mac.approval.spki)
   const phoneId = keyId(phone.approval.spki)
-  const serialized = requests(macId).map((r) => serializeRequest(r))
-  const valid = serialized[0]
+  // As the broker sends them: each with its ready-to-show card.
+  const serialized = requests(macId).map((r) => serializeRequest(withCard(r)))
+  // Without one, to test the strict reading on its own (a card would be read instead).
+  const plain = requests(macId).map((r) => serializeRequest(r))
+  const valid = plain[0]
   if (valid === undefined) throw new Error('no requests')
-  const raw = serialized.find((r) => r.text.includes('"raw":'))
+  const raw = plain.find((r) => r.text.includes('"raw":'))
   if (raw === undefined) throw new Error('no raw confirmation')
-  const access = serialized.find((r) => r.request.kind === 'agent-access')
+  const access = plain.find((r) => r.request.kind === 'agent-access')
   if (access === undefined) throw new Error('no access change')
   const record = canonicalJson({
     v: 1,
@@ -413,6 +475,7 @@ function writeVectors(path: string): void {
     macId,
     macApprovalKey: mac.approval.spki,
     requests: serialized.map((s) => ({ kind: s.request.kind, text: s.text, digest: s.digest })),
+    futureRequests: futureRequests(serialized),
     invalidRequests: [
       { why: 'unknown key', text: valid.text.replace('"v":1', '"v":1,"extra":true') },
       { why: 'wrong tier', text: valid.text.replace('"tier":"approve"', '"tier":"approve-each-use"') },
@@ -477,6 +540,12 @@ interface Vectors {
   macId: string
   macApprovalKey: string
   requests: { kind: string; text: string; digest: string }[]
+  futureRequests: {
+    why: string
+    text: string
+    digest: string
+    card: { title: string; kindWord: string; phoneApprovable: boolean } | null
+  }[]
   invalidRequests: { why: string; text: string }[]
   deviceRecord: { signed: SignedText; deviceId: string }
   hello: { id: string; nonce: string; relay: string; role: 'phone'; payload: string }
@@ -507,6 +576,29 @@ describe('iOS vectors', () => {
       expect(parsed?.digest).toBe(domainDigest(SIGNING_DOMAINS.approvalRequest, r.text))
       expect(canonicalJson(JSON.parse(r.text))).toBe(r.text)
     }
+  })
+
+  it('has a ready-to-show card on every request, as the broker sends it', () => {
+    for (const r of vectors.requests) {
+      const parsed = parseRequestText(r.text)
+      expect(parsed?.request.card, r.kind).toBeDefined()
+      if (parsed?.request.card === undefined) continue
+      expect(parsed.request.card).toEqual(requestCard(parsed.request))
+      expect(parsed.request.card.phoneApprovable).toBe(
+        approvableOn(parsed.request.kind, parsed.request.subject).includes('phone'),
+      )
+    }
+  })
+
+  it('has requests from a newer Mac, which the phone shows from their cards', () => {
+    expect(vectors.futureRequests.length).toBeGreaterThanOrEqual(5)
+    for (const r of vectors.futureRequests) {
+      expect(domainDigest(SIGNING_DOMAINS.approvalRequest, r.text), r.why).toBe(r.digest)
+      // This Mac would refuse them; the point is that an older phone doesn't go blind.
+      expect(parseRequestText(r.text), r.why).toBeNull()
+    }
+    expect(vectors.futureRequests.some((r) => r.card?.phoneApprovable === false)).toBe(true)
+    expect(vectors.futureRequests.some((r) => r.card === null)).toBe(true)
   })
 
   it('uses every display field core can send, so the phone is tested on each one', () => {
