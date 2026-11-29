@@ -22,6 +22,53 @@ export function loadFixture(name: string): any {
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'))
 }
 
+/** The deli ham sold by weight, as the live site sent it (2026-11-29), trimmed to what matters. */
+export const DELI_HAM = 129693
+
+/** A product tile as GET /apis/ui/products/:stockcodes sends it, sold by the item unless weighed. */
+export function catalogueTile(stockcode: number, quantityInTrolley = 0): Record<string, unknown> {
+  if (stockcode === DELI_HAM) {
+    return {
+      Stockcode: DELI_HAM,
+      Name: "D'Orsogna Champagne Leg Ham Shaved From The Deli",
+      DisplayName: "D'Orsogna Champagne Leg Ham Shaved From The Deli per 100g",
+      PackageSize: 'per 100g',
+      Price: 24,
+      CupString: '$24.00 / 1KG',
+      IsAvailable: true,
+      QuantityInTrolley: quantityInTrolley,
+      Unit: 'KG',
+      MinimumQuantity: 0.1,
+      IncrementalMinimumQuantity: 100,
+      IncrementalMinimumQuantityUnit: 'g',
+      IncrementalPrice: 2.4,
+      SupplyLimit: 10,
+    }
+  }
+  return {
+    Stockcode: stockcode,
+    Name: `Product ${stockcode}`,
+    DisplayName: `Product ${stockcode}`,
+    Price: 1,
+    IsAvailable: true,
+    QuantityInTrolley: quantityInTrolley,
+    Unit: 'Each',
+    MinimumQuantity: 1,
+    IncrementalMinimumQuantity: null,
+    IncrementalMinimumQuantityUnit: 'g',
+    SupplyLimit: 36,
+  }
+}
+
+/** The catalogue lookup's path prefix; a route on PRODUCTS_ROUTE answers every lookup. */
+export const PRODUCTS_PREFIX = '/apis/ui/products/'
+export const PRODUCTS_ROUTE = `${PRODUCTS_PREFIX}*`
+
+/** The stockcodes a catalogue lookup asked for, in order. */
+export function lookedUp(request: { readonly path: string }): number[] {
+  return request.path.slice(PRODUCTS_PREFIX.length).split(',').map(Number)
+}
+
 export interface RecordedFetch {
   readonly method: string
   readonly url: string
@@ -49,7 +96,10 @@ export class FakeToolContext implements ToolContext {
   ensureResult: EnsureResult = { status: 'ok' }
   private readonly routes = new Map<string, Responder>()
 
-  constructor(readonly manifest: AdapterManifest = createManifest({ origin: FAKE_ORIGIN })) {}
+  constructor(readonly manifest: AdapterManifest = createManifest({ origin: FAKE_ORIGIN })) {
+    // Every product is in the catalogue, sold by the item but for DELI_HAM, unless a test says otherwise.
+    this.on('GET', PRODUCTS_ROUTE, (request) => json(lookedUp(request).map((code) => catalogueTile(code))))
+  }
 
   /** Serves `METHOD /path` (path without query) with a fixed response or a responder. */
   on(method: string, path: string, response: FetchResult | Responder): this {
@@ -87,7 +137,9 @@ export class FakeToolContext implements ToolContext {
       }
       this.fetches.push(request)
       this.events.push(`${method} ${path}`)
-      const responder = this.routes.get(`${method} ${path}`)
+      const responder =
+        this.routes.get(`${method} ${path}`) ??
+        (path.startsWith(PRODUCTS_PREFIX) ? this.routes.get(`${method} ${PRODUCTS_ROUTE}`) : undefined)
       if (responder === undefined) throw new Error(`fake has no route for ${method} ${path}`)
       return responder(request)
     },

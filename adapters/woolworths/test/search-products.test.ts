@@ -19,12 +19,37 @@ describe('search_products mapping', () => {
       brand: 'Dairy Farmers',
       size: '2L',
       price: 4.2,
+      soldBy: 'each',
+      weight: null,
       cupPrice: '$2.10 / 1L',
       wasPrice: 4.7,
       onSpecial: true,
       available: true,
       imageUrl: 'https://cdn0.woolworths.media/content/wowproductimages/medium/088436.jpg',
     })
+  })
+
+  it('says a product sold by weight is, with the grams a cart line may hold, and its price per kg', async () => {
+    const body = loadFixture('search-milk.json')
+    Object.assign(body.Products[0].Products[0], {
+      Unit: 'KG',
+      MinimumQuantity: 0.1,
+      IncrementalMinimumQuantity: 100,
+      IncrementalMinimumQuantityUnit: 'g',
+      SupplyLimit: 10,
+      Price: 24,
+    })
+    const ctx = new FakeToolContext().on('POST', SEARCH, json(body))
+    const result = await run(ctx, { query: 'ham' })
+    expect(result.products[0]).toMatchObject({
+      price: 24,
+      soldBy: 'weight',
+      weight: { minGrams: 100, stepGrams: 100, maxGrams: 5000 },
+    })
+    // A unit the adapter doesn't know is said to be unknown, not guessed.
+    body.Products[0].Products[0].Unit = 'Bunch'
+    const odd = new FakeToolContext().on('POST', SEARCH, json(body))
+    expect((await run(odd, { query: 'ham' })).products[0]).toMatchObject({ soldBy: null, weight: null })
   })
 
   it('gives no was-price for a product that is not on special', async () => {

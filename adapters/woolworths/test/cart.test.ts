@@ -3,10 +3,14 @@ import { runInToolContext } from '@valet/runtime/in-context'
 import { buildToolScript } from '@valet/runtime/tool-script'
 import { describe, expect, it } from 'vitest'
 import { addToCart, getCart, NOTICES, removeFromCart, setCartQuantity, updateCart } from '../src/cart'
-import { FAKE_ORIGIN, FakeToolContext, json, loadFixture } from './fake-context'
+import { catalogueTile, DELI_HAM, FAKE_ORIGIN, FakeToolContext, json, loadFixture } from './fake-context'
 
 const TROLLEY = '/apis/ui/Trolley'
 const UPDATE = '/api/v3/ui/trolley/update'
+/** The catalogue lookup for one product, as the request log shows it. */
+const lookup = (...stockcodes: number[]) => `GET /apis/ui/products/${stockcodes.join(',')}`
+/** A line of the fixtures sold by the item, as the cart answers it. */
+const each = { soldBy: 'each', grams: null }
 
 describe('get_cart', () => {
   it('ensures the login before reading the trolley', async () => {
@@ -30,6 +34,7 @@ describe('get_cart', () => {
           stockcode: 88436,
           name: 'Dairy Farmers Full Cream Milk 2L',
           quantity: 2,
+          ...each,
           price: 4.2,
           lineTotal: 8.4,
           available: true,
@@ -38,6 +43,7 @@ describe('get_cart', () => {
           stockcode: 888137,
           name: 'Woolworths Full Cream Milk 2L',
           quantity: 1,
+          ...each,
           price: 3.4,
           lineTotal: 3.4,
           available: true,
@@ -86,6 +92,7 @@ describe('get_cart', () => {
         stockcode: 888137,
         name: 'Woolworths Full Cream Milk 2L',
         quantity: 1,
+        ...each,
         price: 3.4,
         lineTotal: 3.4,
         available: false,
@@ -295,9 +302,12 @@ describe('add_to_cart', () => {
     expect(ctx.fetches.at(-1)?.json).toEqual({ items: [{ stockcode: 64746, quantity: 1 }] })
     expect(result).toEqual({
       stockcode: 64746,
+      soldBy: 'each',
       previousQuantity: 0,
       requestedQuantity: 1,
+      requestedGrams: null,
       quantity: null,
+      grams: null,
       confirmed: false,
       cart: null,
       notices: [NOTICES.unconfirmed],
@@ -426,11 +436,24 @@ describe('add_to_cart', () => {
     expect(ctx.events).toEqual(['ensure', 'GET /apis/ui/Trolley'])
   })
 
-  it('makes exactly ensure, one read and one write, in that order', async () => {
+  it('makes exactly ensure, the trolley read, the catalogue read for a new product, and one write, in that order', async () => {
     const ctx = new FakeToolContext()
       .on('GET', TROLLEY, json(loadFixture('trolley-empty.json')))
       .on('POST', UPDATE, json({}))
     await addToCart.run(ctx, addToCart.input.parse({ stockcode: 64746 }))
+    expect(ctx.events).toEqual([
+      'ensure',
+      'GET /apis/ui/Trolley',
+      lookup(64746),
+      'POST /api/v3/ui/trolley/update',
+    ])
+  })
+
+  it('needs no catalogue read for a product already in the cart: the trolley says how it is sold', async () => {
+    const ctx = new FakeToolContext()
+      .on('GET', TROLLEY, json(loadFixture('trolley-two-items.json')))
+      .on('POST', UPDATE, json({}))
+    await addToCart.run(ctx, addToCart.input.parse({ stockcode: 88436 }))
     expect(ctx.events).toEqual(['ensure', 'GET /apis/ui/Trolley', 'POST /api/v3/ui/trolley/update'])
   })
 
@@ -588,8 +611,8 @@ describe('set_cart_quantity', () => {
   it('sets the absolute quantity with one write and no read, confirmed by the reply', async () => {
     const ctx = new FakeToolContext().on('POST', UPDATE, json(loadFixture('trolley-two-items.json')))
     const result = await set(ctx, 88436, 2)
-    expect(ctx.events).toEqual(['ensure', 'POST /api/v3/ui/trolley/update'])
-    expect(ctx.fetches[0]?.json).toEqual({ items: [{ stockcode: 88436, quantity: 2 }] })
+    expect(ctx.events).toEqual(['ensure', lookup(88436), 'POST /api/v3/ui/trolley/update'])
+    expect(ctx.fetches.at(-1)?.json).toEqual({ items: [{ stockcode: 88436, quantity: 2 }] })
     expect(result).toMatchObject({ requestedQuantity: 2, quantity: 2, confirmed: true, notices: [] })
     expect(result.cart?.subtotal).toBe(11.8)
     expect(setCartQuantity.output.parse(result)).toEqual(result)
@@ -631,8 +654,11 @@ describe('set_cart_quantity', () => {
       const result = await set(ctx, 37687, 2)
       expect(result).toEqual({
         stockcode: 37687,
+        soldBy: 'each',
         requestedQuantity: 2,
+        requestedGrams: null,
         quantity: 2,
+        grams: null,
         confirmed: true,
         cart: null,
         notices: [],
@@ -691,8 +717,11 @@ describe('set_cart_quantity', () => {
     const ctx = new FakeToolContext().on('POST', UPDATE, json({ Success: true }))
     expect(await set(ctx, 88436, 2)).toEqual({
       stockcode: 88436,
+      soldBy: 'each',
       requestedQuantity: 2,
+      requestedGrams: null,
       quantity: null,
+      grams: null,
       confirmed: false,
       cart: null,
       notices: [NOTICES.unconfirmed],
@@ -906,18 +935,24 @@ describe('update_cart', () => {
       {
         stockcode: 88436,
         mode: 'add',
+        soldBy: 'each',
         previousQuantity: 2,
         requestedQuantity: 5,
+        requestedGrams: null,
         quantity: 5,
+        grams: null,
         confirmed: true,
         notices: [],
       },
       {
         stockcode: 888137,
         mode: 'set',
+        soldBy: 'each',
         previousQuantity: null,
         requestedQuantity: 0,
+        requestedGrams: null,
         quantity: 0,
+        grams: null,
         confirmed: true,
         notices: [],
       },
@@ -926,7 +961,7 @@ describe('update_cart', () => {
     expect(updateCart.output.parse(result)).toEqual(result)
   })
 
-  it('reads nothing when every line sets, and says which line the site stored differently', async () => {
+  it('reads only the catalogue when every line sets, and says which line the site stored differently', async () => {
     const reply = loadFixture('trolley-two-items.json')
     reply.AvailableItems[0].QuantityInTrolley = 12
     const ctx = new FakeToolContext().on('POST', UPDATE, json(reply))
@@ -934,7 +969,7 @@ describe('update_cart', () => {
       ctx,
       updateCart.input.parse({ items: [{ stockcode: 88436, quantity: 20, mode: 'set' }] }),
     )
-    expect(ctx.events).toEqual(['ensure', 'POST /api/v3/ui/trolley/update'])
+    expect(ctx.events).toEqual(['ensure', lookup(88436), 'POST /api/v3/ui/trolley/update'])
     expect(result.items[0]).toMatchObject({
       quantity: 12,
       confirmed: true,
@@ -1045,3 +1080,234 @@ describe('get_cart in the tool process', () => {
     })
   })
 })
+
+// valet-feedback#38: update_cart with quantity 2 on a deli product sold "per 100g" (129693) stored
+// 2 kg, because the site keeps a weighed line in kilograms. Weight is now grams, and only grams.
+describe('products sold by weight', () => {
+  /** The update reply for the deli ham holding `kilograms`, as the live site answers a write. */
+  function hamReply(kilograms: number) {
+    return {
+      UpdatedItems: [
+        {
+          Stockcode: DELI_HAM,
+          DisplayName: "D'Orsogna Champagne Leg Ham Shaved From The Deli per 100g",
+          IsAvailable: true,
+          QuantityInTrolley: kilograms,
+          Unit: 'KG',
+          UnitSalePrice: 24,
+          SalePrice: Math.round(24 * kilograms * 100) / 100,
+        },
+      ],
+      Totals: { SubTotal: 24 * kilograms, TotalSavings: 0 },
+      TotalTrolleyItemQuantity: kilograms,
+      TrolleyItemCount: 1,
+    }
+  }
+
+  /** A trolley holding the deli ham at `kilograms`, as GET /apis/ui/Trolley sends it. */
+  function trolleyWithHam(kilograms: number) {
+    const body = loadFixture('trolley-empty.json')
+    body.AvailableItems = [
+      {
+        ...hamReply(kilograms).UpdatedItems[0],
+        MinimumQuantity: 0.1,
+        IncrementalMinimumQuantity: 100,
+        IncrementalMinimumQuantityUnit: 'g',
+        SupplyLimit: 10,
+      },
+    ]
+    body.TrolleyItemCount = 1
+    body.TotalTrolleyItemQuantity = kilograms
+    body.Totals = { ...body.Totals, SubTotal: 24 * kilograms }
+    return body
+  }
+
+  it('sets 200 g as 0.2 kg, and answers in grams', async () => {
+    const ctx = new FakeToolContext().on('POST', UPDATE, json(hamReply(0.2)))
+    const result = await updateCart.run(
+      ctx,
+      updateCart.input.parse({ items: [{ stockcode: DELI_HAM, grams: 200, mode: 'set' }] }),
+    )
+    expect(ctx.events).toEqual(['ensure', lookup(DELI_HAM), 'POST /api/v3/ui/trolley/update'])
+    expect(ctx.fetches.at(-1)?.json).toEqual({ items: [{ stockcode: DELI_HAM, quantity: 0.2 }] })
+    expect(result.items[0]).toEqual({
+      stockcode: DELI_HAM,
+      mode: 'set',
+      soldBy: 'weight',
+      previousQuantity: null,
+      requestedQuantity: 0.2,
+      requestedGrams: 200,
+      quantity: 0.2,
+      grams: 200,
+      confirmed: true,
+      notices: [],
+    })
+    expect(updateCart.output.parse(result)).toEqual(result)
+  })
+
+  it('refuses a count for a product sold by weight, and writes nothing: quantity 2 was 2 kg', async () => {
+    for (const line of [
+      { stockcode: DELI_HAM, quantity: 2, mode: 'set' },
+      { stockcode: DELI_HAM, quantity: 2 },
+      { stockcode: DELI_HAM },
+    ]) {
+      const ctx = new FakeToolContext()
+        .on('GET', TROLLEY, json(loadFixture('trolley-empty.json')))
+        .on('POST', UPDATE, json(hamReply(2)))
+      await expect(updateCart.run(ctx, updateCart.input.parse({ items: [line] }))).rejects.toMatchObject({
+        stage: 'tool-input',
+        errorClass: 'invalid',
+        issue: { path: ['items', 0, 'grams'], reason: 'missing' },
+      })
+      expect(ctx.events.filter((e) => e.startsWith('POST'))).toEqual([])
+    }
+  })
+
+  it('refuses grams for a product sold by the item, and writes nothing', async () => {
+    const ctx = new FakeToolContext().on('POST', UPDATE, json({}))
+    await expect(
+      updateCart.run(ctx, updateCart.input.parse({ items: [{ stockcode: 88436, grams: 200, mode: 'set' }] })),
+    ).rejects.toMatchObject({ issue: { path: ['items', 0, 'quantity'], reason: 'missing' } })
+    expect(ctx.events.filter((e) => e.startsWith('POST'))).toEqual([])
+  })
+
+  it('holds grams to the product’s steps, its minimum and its maximum', async () => {
+    const cases: [number, unknown][] = [
+      [250, { path: ['items', 0, 'grams'], reason: 'not-allowed', limit: 100 }],
+    ]
+    for (const [grams, issue] of cases) {
+      const ctx = new FakeToolContext().on('POST', UPDATE, json({}))
+      await expect(
+        updateCart.run(ctx, updateCart.input.parse({ items: [{ stockcode: DELI_HAM, grams, mode: 'set' }] })),
+      ).rejects.toMatchObject({ issue })
+      expect(ctx.events.filter((e) => e.startsWith('POST'))).toEqual([])
+    }
+    expect(() =>
+      updateCart.input.parse({ items: [{ stockcode: DELI_HAM, grams: 5100, mode: 'set' }] }),
+    ).toThrow()
+    // The site's own limit, 10 kg, is past the adapter's 5 kg guard; a lower one wins.
+    const ctx = new FakeToolContext()
+      .on('GET', '/apis/ui/products/*', json([{ ...catalogueHam(), SupplyLimit: 1 }]))
+      .on('POST', UPDATE, json({}))
+    await expect(
+      updateCart.run(
+        ctx,
+        updateCart.input.parse({ items: [{ stockcode: DELI_HAM, grams: 1100, mode: 'set' }] }),
+      ),
+    ).rejects.toMatchObject({ issue: { path: ['items', 0, 'grams'], reason: 'too-large', limit: 1000 } })
+  })
+
+  it('adds grams on top of the grams in the cart, read from the trolley without a catalogue read', async () => {
+    const ctx = new FakeToolContext()
+      .on('GET', TROLLEY, json(trolleyWithHam(0.3)))
+      .on('POST', UPDATE, json(hamReply(0.5)))
+    const result = await addToCart.run(ctx, addToCart.input.parse({ stockcode: DELI_HAM, grams: 200 }))
+    expect(ctx.events).toEqual(['ensure', 'GET /apis/ui/Trolley', 'POST /api/v3/ui/trolley/update'])
+    expect(ctx.fetches.at(-1)?.json).toEqual({ items: [{ stockcode: DELI_HAM, quantity: 0.5 }] })
+    expect(result).toMatchObject({
+      soldBy: 'weight',
+      previousQuantity: 0.3,
+      requestedQuantity: 0.5,
+      requestedGrams: 500,
+      quantity: 0.5,
+      grams: 500,
+      confirmed: true,
+      notices: [],
+    })
+    expect(addToCart.output.parse(result)).toEqual(result)
+  })
+
+  it('says in grams when the site stored a different weight', async () => {
+    const ctx = new FakeToolContext().on('POST', UPDATE, json(hamReply(2)))
+    const result = await setCartQuantity.run(
+      ctx,
+      setCartQuantity.input.parse({ stockcode: DELI_HAM, grams: 200 }),
+    )
+    expect(result).toMatchObject({ grams: 2000, notices: [NOTICES.differsGrams(2000, 200)] })
+  })
+
+  it('removes a weighed line with quantity 0 or grams 0, without reading the catalogue', async () => {
+    for (const amount of [{ quantity: 0 }, { grams: 0 }]) {
+      const reply = { UpdatedItems: [], Totals: { SubTotal: 0, TotalSavings: 0 } }
+      const ctx = new FakeToolContext().on('POST', UPDATE, json(reply))
+      const result = await setCartQuantity.run(
+        ctx,
+        setCartQuantity.input.parse({ stockcode: DELI_HAM, ...amount }),
+      )
+      expect(ctx.events).toEqual(['ensure', 'POST /api/v3/ui/trolley/update'])
+      expect(result).toMatchObject({ quantity: 0, confirmed: true })
+    }
+  })
+
+  it('shows a weighed cart line in grams, with its kilograms and its price per kilogram', async () => {
+    const ctx = new FakeToolContext().on('GET', TROLLEY, json(trolleyWithHam(0.2)))
+    const cart = await getCart.run(ctx, {})
+    expect(cart.items).toEqual([
+      expect.objectContaining({
+        stockcode: DELI_HAM,
+        quantity: 0.2,
+        soldBy: 'weight',
+        grams: 200,
+        price: 24,
+      }),
+    ])
+    expect(cart.totalQuantity).toBe(0.2)
+    expect(getCart.output.parse(cart)).toEqual(cart)
+  })
+
+  it('refuses a product the catalogue does not have before writing, and a unit it does not know', async () => {
+    const missing = new FakeToolContext()
+      .on('GET', '/apis/ui/products/*', json([]))
+      .on('POST', UPDATE, json({}))
+    await expect(
+      updateCart.run(
+        missing,
+        updateCart.input.parse({ items: [{ stockcode: 4, quantity: 1, mode: 'set' }] }),
+      ),
+    ).rejects.toMatchObject({ issue: { path: ['items', 0, 'stockcode'], reason: 'not-accepted' } })
+    const odd = new FakeToolContext()
+      .on('GET', '/apis/ui/products/*', json([{ Stockcode: 4, Unit: 'Bunch' }]))
+      .on('POST', UPDATE, json({}))
+    await expect(
+      updateCart.run(odd, updateCart.input.parse({ items: [{ stockcode: 4, quantity: 1, mode: 'set' }] })),
+    ).rejects.toEqual(new ValetError('tool-run', 'site-changed'))
+    expect([...missing.events, ...odd.events].filter((e) => e.startsWith('POST'))).toEqual([])
+  })
+
+  it('looks every new product up in one sorted catalogue read', async () => {
+    const ctx = new FakeToolContext().on('POST', UPDATE, json({}))
+    await updateCart.run(
+      ctx,
+      updateCart.input.parse({
+        items: [
+          { stockcode: DELI_HAM, grams: 300, mode: 'set' },
+          { stockcode: 888137, quantity: 2, mode: 'set' },
+          { stockcode: 4, quantity: 0, mode: 'set' },
+        ],
+      }),
+    )
+    expect(ctx.events).toEqual(['ensure', lookup(DELI_HAM, 888137), 'POST /api/v3/ui/trolley/update'])
+    expect(ctx.fetches.at(-1)?.json).toEqual({
+      items: [
+        { stockcode: DELI_HAM, quantity: 0.3 },
+        { stockcode: 888137, quantity: 2 },
+        { stockcode: 4, quantity: 0 },
+      ],
+    })
+  })
+
+  it('takes quantity or grams, not both', () => {
+    for (const parse of [
+      () => updateCart.input.parse({ items: [{ stockcode: DELI_HAM, quantity: 1, grams: 100 }] }),
+      () => setCartQuantity.input.parse({ stockcode: DELI_HAM, quantity: 1, grams: 100 }),
+      () => addToCart.input.parse({ stockcode: DELI_HAM, quantity: 1, grams: 100 }),
+      () => addToCart.input.parse({ stockcode: DELI_HAM, grams: 0 }),
+      () => setCartQuantity.input.parse({ stockcode: DELI_HAM, grams: 2.5 }),
+    ])
+      expect(parse).toThrow()
+  })
+})
+
+function catalogueHam() {
+  return catalogueTile(DELI_HAM)
+}

@@ -4,6 +4,7 @@ import { tool, ValetError } from '@valet/core'
 import { z } from 'zod'
 import { getJson, PATHS, postJson } from './site'
 import { htmlToText, httpsUrl, list, text } from './text'
+import { soldByOf, soldBySchema, weightRuleOf, weightSchema } from './units'
 import { type ProductDetailWire, type ProductTileWire, productDetailWire, searchWire } from './wire'
 
 /** Woolworths stockcodes are positive integers; the bound keeps them a plain path segment. */
@@ -23,7 +24,11 @@ export const productSummarySchema = z.object({
   price: z
     .number()
     .nullable()
-    .describe('Dollars for one unit, at the chosen store. Null when the site gives none.'),
+    .describe(
+      'Dollars for one item, or for one kilogram when soldBy is "weight", at the chosen store. Null when the site gives none.',
+    ),
+  soldBy: soldBySchema,
+  weight: weightSchema,
   /** Unit price as printed, e.g. "$2.10 / 1L". */
   cupPrice: z.string().nullable().describe('Unit price as printed, e.g. "$2.10 / 1L".'),
   /** The pre-special price, only when the product is on special. */
@@ -52,6 +57,8 @@ export function toProductSummary(tile: ProductTileWire): ProductSummary {
     brand: text(tile.Brand),
     size: text(tile.PackageSize),
     price,
+    soldBy: soldByOf(tile),
+    weight: weightRuleOf(tile),
     cupPrice: text(tile.CupString),
     wasPrice,
     onSpecial,

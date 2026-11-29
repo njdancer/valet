@@ -3,7 +3,7 @@
 // trolley line has no Price but UnitSalePrice (one unit) and SalePrice (the line), and an update is
 // answered with only the lines it changed.
 
-import { findProduct, money, roundMoney } from './catalogue'
+import { findProduct, money, roundMoney, soldByWeight } from './catalogue'
 import { emptyTrolleyTemplate, type JsonObject, type TrolleyBody } from './fixtures'
 
 /** Stockcode to quantity, in the order items were first added. */
@@ -36,11 +36,17 @@ export function applyTrolleyUpdate(trolley: Trolley, body: unknown): UpdateOutco
     const { stockcode, quantity } = item as { stockcode?: unknown; quantity?: unknown }
     if (typeof stockcode !== 'number' || !Number.isInteger(stockcode))
       return { ok: false, reason: 'stockcode' }
-    if (typeof quantity !== 'number' || !Number.isInteger(quantity) || quantity < 0) {
+    if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 0) {
       return { ok: false, reason: 'quantity' }
     }
     const product = findProduct(stockcode)
     if (product === null) return { ok: false, reason: 'unknown-product' }
+    // A product sold by weight takes kilograms, in grams at most (live, 2026-11-29: 2 was 2 kg);
+    // one sold by the item takes whole items. Whether the live site takes 0.25 kg is unseen.
+    const whole = soldByWeight(product)
+      ? Number.isInteger(Math.round(quantity * 1e6) / 1e3)
+      : Number.isInteger(quantity)
+    if (!whole) return { ok: false, reason: 'quantity' }
     changes.push([stockcode, Math.min(quantity, product.SupplyLimit)])
   }
   for (const [stockcode, quantity] of changes) {
@@ -104,7 +110,7 @@ export function trolleyResponse(trolley: Trolley): TrolleyBody {
     const product = findProduct(stockcode)
     if (product === null) continue
     const item = trolleyItem(product, quantity)
-    quantityTotal += quantity
+    quantityTotal = Math.round((quantityTotal + quantity) * 1000) / 1000
     if (product.IsAvailable) {
       available.push(item)
       subTotal += product.Price * quantity

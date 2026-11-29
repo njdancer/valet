@@ -46,6 +46,7 @@ import {
   MAX_PAGE_SIZE,
   productDetailResponse,
   productNotFoundResponse,
+  productsResponse,
   searchCatalogue,
   searchQueryFromJson,
   searchQueryFromParams,
@@ -419,6 +420,11 @@ export async function startFakeWoolworths(options: FakeWoolworthsOptions = {}): 
       const code = detail[1] ?? ''
       const body = /^\d{1,9}$/.test(code) ? productDetailResponse(Number(code), trolley) : null
       return body === null ? json(exchange, 404, productNotFoundResponse()) : productJson(exchange, 200, body)
+    }
+    const products = /^\/apis\/ui\/products\/([^/]+)$/.exec(path)
+    if (method === 'GET' && products !== null) {
+      const body = productsResponse((products[1] ?? '').replace(/%2c/gi, ','), trolley)
+      return body === null ? json(exchange, 400, INVALID_REQUEST) : productJson(exchange, 200, body)
     }
     if (method === 'GET' && path === '/apis/ui/trolley')
       return productJson(exchange, 200, trolleyResponse(trolley))

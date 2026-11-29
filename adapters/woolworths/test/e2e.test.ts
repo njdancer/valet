@@ -423,6 +423,42 @@ describe.skipIf(skipE2e)('the adapter against the fake site', () => {
       expect(cart.cartUrl).toMatch(/^https:\/\/www\.woolworths\.test(:\d+)?\/shop\/cart$/)
     })
 
+    it('puts a deli product sold by weight in the cart by grams, and refuses a count for it', async () => {
+      const w = await world(SMS)
+      // valet-feedback#38: quantity 2 of a "per 100g" product was 2 kg. Now it is refused, unwritten.
+      await expect(
+        w.runtime.call('update_cart', { items: [{ stockcode: 129693, quantity: 2 }] }),
+      ).rejects.toMatchObject({ issue: { path: ['items', 0, 'grams'], reason: 'missing' } })
+      expect(w.site.trolleyFor(SMS.username)).toEqual([])
+      const searched = (await w.runtime.call('search_products', { query: 'leg ham' })) as {
+        products: { stockcode: number; soldBy: string; weight: unknown }[]
+      }
+      expect(searched.products.find((p) => p.stockcode === 129693)).toMatchObject({
+        soldBy: 'weight',
+        weight: { minGrams: 100, stepGrams: 100, maxGrams: 5000 },
+      })
+      const result = (await w.runtime.call('update_cart', {
+        items: [
+          { stockcode: 129693, grams: 300 },
+          { stockcode: 88436, quantity: 2 },
+        ],
+      })) as { items: { soldBy: string; quantity: number; grams: number | null; confirmed: boolean }[] }
+      expect(result.items.map((i) => [i.soldBy, i.quantity, i.grams, i.confirmed])).toEqual([
+        ['weight', 0.3, 300, true],
+        ['each', 2, null, true],
+      ])
+      expect(w.site.trolleyFor(SMS.username)).toEqual([
+        { stockcode: 129693, quantity: 0.3 },
+        { stockcode: 88436, quantity: 2 },
+      ])
+      const cart = (await w.runtime.call('get_cart', {})) as {
+        items: { stockcode: number; grams: number | null; lineTotal: number | null }[]
+        totalQuantity: number
+      }
+      expect(cart.items.find((i) => i.stockcode === 129693)).toMatchObject({ grams: 300, lineTotal: 7.2 })
+      expect(cart.totalQuantity).toBe(2.3)
+    })
+
     it('lists a store’s pick-up times and reserves one in the account’s session', async () => {
       const w = await world(SMS)
       const listed = (await w.runtime.call('list_pickup_times', {
@@ -467,6 +503,8 @@ describe.skipIf(skipE2e)('the adapter against the fake site', () => {
           `probe GET ${BOOTSTRAP}`,
           `probe GET ${BOOTSTRAP}`,
           'tool GET /apis/ui/Trolley',
+          // How the new product is sold (0.7.0): by the item, so quantity 1 is one.
+          'tool GET /apis/ui/products/88436',
           'tool POST /api/v3/ui/trolley/update',
         ],
         [`probe GET ${BOOTSTRAP}`, 'tool GET /apis/ui/Trolley'],
@@ -700,9 +738,10 @@ describe.skipIf(skipE2e)('the adapter against the fake site', () => {
         `probe GET ${BOOTSTRAP}`,
         `probe GET ${BOOTSTRAP}`,
         'tool GET /apis/ui/Trolley',
+        'tool GET /apis/ui/products/88436',
         'tool POST /api/v3/ui/trolley/update',
       ])
-      expect(requests.filter((line) => !line.startsWith('probe'))).toHaveLength(4)
+      expect(requests.filter((line) => !line.startsWith('probe'))).toHaveLength(5)
       // The second login was silent: Auth0's session was still alive.
       expect(w.runtime.logins).toEqual(['ok', 'ok'])
       expect(w.runtime.secretsUsed).toHaveLength(3)

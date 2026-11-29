@@ -55,7 +55,7 @@ function stepsIn(steps: readonly unknown[]): any[] {
 describe('the real manifest', () => {
   it('is the default export and points at the live site', () => {
     expect(realManifest.home).toBe('https://www.woolworths.com.au/')
-    expect(realManifest.version).toBe('0.6.2')
+    expect(realManifest.version).toBe('0.7.0')
     expect(manifestSchema.parse(realManifest)).toEqual(realManifest)
   })
 
@@ -354,6 +354,7 @@ describe('the request surface', () => {
     expect(requests.filter((request) => request.purpose === 'read')).toEqual([
       { method: 'POST', path: '/apis/ui/Search/products', purpose: 'read', cacheSeconds: 900 },
       { method: 'GET', path: '/apis/ui/product/detail/:stockcode', purpose: 'read', cacheSeconds: 900 },
+      { method: 'GET', path: '/apis/ui/products/:stockcodes', purpose: 'read', cacheSeconds: 900 },
       { method: 'GET', path: '/apis/ui/Trolley', purpose: 'read', cacheSeconds: 120 },
       { method: 'GET', path: '/api/v3/ui/fulfilment/stores', purpose: 'read', cacheSeconds: 300 },
       { method: 'GET', path: '/api/v3/ui/fulfilment/windows', purpose: 'read', cacheSeconds: 300 },

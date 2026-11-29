@@ -14,6 +14,8 @@ export const CART_PAGE = '/shop/cart'
 export const PATHS = {
   search: '/apis/ui/Search/products',
   productDetail: (stockcode: number) => `/apis/ui/product/detail/${stockcode}`,
+  /** Several products at once, by stockcode, comma separated (live, anonymous, 2026-11-29). */
+  products: (stockcodes: readonly number[]) => `/apis/ui/products/${stockcodes.join(',')}`,
   trolley: '/apis/ui/Trolley',
   trolleyUpdate: '/api/v3/ui/trolley/update',
   /** Assumed, never seen live: see stores.ts. */

@@ -226,7 +226,7 @@ export function createManifest({
     schemaVersion: 1,
     id: 'woolworths',
     name: 'Woolworths',
-    version: '0.6.2',
+    version: '0.7.0',
     description: 'Search Woolworths (Australia) products and manage the online shopping cart.',
     home: `${origin}/`,
     // Opened in the person's own browser to check out: Valet never places orders.
@@ -287,6 +287,14 @@ export function createManifest({
         purpose: 'read',
         cacheSeconds: CATALOGUE_CACHE_SECONDS,
       },
+      // How each product is sold (by the item or by weight), so the cart tools can refuse a count
+      // for a product sold by weight before they write it (live, anonymous, 2026-11-29).
+      {
+        method: 'GET',
+        path: '/apis/ui/products/:stockcodes',
+        purpose: 'read',
+        cacheSeconds: CATALOGUE_CACHE_SECONDS,
+      },
       { method: 'GET', path: '/apis/ui/Trolley', purpose: 'read', cacheSeconds: TROLLEY_CACHE_SECONDS },
       // No `refreshes`: the live reply is the changed lines, not the trolley (2026-11-27).
       { method: 'POST', path: '/api/v3/ui/trolley/update', purpose: 'write' },
@@ -334,7 +342,7 @@ export function createManifest({
         name: 'add_to_cart',
         title: 'Add to cart',
         description:
-          'Adds a quantity of a product to the cart, on top of any already there. A line holds at most 20 of one product. Does not check out. The first cart call logs in to Woolworths, which can take a minute.',
+          'Adds a product to the cart, on top of any already there: a quantity for a product sold by the item (at most 20 in a line), or grams for one sold by weight, such as deli "per 100g" (search_products and get_product give soldBy and weight). Does not check out. The first cart call logs in to Woolworths, which can take a minute.',
         sideEffect: 'write',
         // Only adds, but advertised destructive until Nick answers D30 (docs/plan.md). Not
         // idempotent: a second call adds again.
@@ -345,7 +353,7 @@ export function createManifest({
         name: 'set_cart_quantity',
         title: 'Set cart quantity',
         description:
-          'Sets the exact quantity of a product in the cart, at most 20 of one product. Quantity 0 removes it. The first cart call logs in to Woolworths, which can take a minute.',
+          'Sets exactly how much of a product is in the cart: a quantity for a product sold by the item (at most 20), or grams for one sold by weight, such as deli "per 100g" (search_products and get_product give soldBy and weight). 0 removes it. The first cart call logs in to Woolworths, which can take a minute.',
         sideEffect: 'write',
         // Lowers quantities and removes lines; the same quantity twice is the same cart (AC3).
         destructive: true,
@@ -364,7 +372,7 @@ export function createManifest({
         name: 'update_cart',
         title: 'Update cart',
         description:
-          'Adds or sets many products in one call, for a whole shopping list: each item adds a quantity (mode "add", the default) or sets it exactly (mode "set", which needs a quantity; 0 removes). Up to 30 products, each once, and at most 20 of one product. Far faster than one call per product. Does not check out. The first cart call logs in to Woolworths, which can take a minute.',
+          'Adds or sets many products in one call, for a whole shopping list: each item adds (mode "add", the default) or sets exactly (mode "set"; 0 removes). Give quantity for a product sold by the item (at most 20 of one product), and grams for one sold by weight, such as deli "per 100g": grams 200 is 200 g, never quantity 2, which is refused. search_products and get_product give soldBy and weight. Up to 30 products, each once. Far faster than one call per product. Does not check out. The first cart call logs in to Woolworths, which can take a minute.',
         sideEffect: 'write',
         // Lowers quantities and removes lines; adds again when called twice.
         destructive: true,
@@ -417,7 +425,7 @@ export function createManifest({
         apply: { tool: 'apply_store' },
       },
     },
-    // Every tool needs at most two site calls. The live site flagged scripted calls 2.5 s apart
+    // A cart write needs at most three site calls (trolley, catalogue, update). The live site flagged scripted calls 2.5 s apart
     // within minutes (docs/findings/2026-11-07-woolworths-live-probe.md), so the gap is D28's 10 s.
     // D28 asked for at most 60 requests an hour, which the thirty-item shop (73 requests, more with
     // a login) can't fit. 100 holds one whole shop with room to check and correct it. An

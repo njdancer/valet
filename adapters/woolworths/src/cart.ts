@@ -15,6 +15,19 @@ import { productName, stockcodeSchema } from './products'
 import { CART_PAGE, getHeldJson, getJson, PATHS, postJson } from './site'
 import { cents, text } from './text'
 import {
+  gramsOf,
+  kilogramsOf,
+  MAX_LINE_GRAMS,
+  type SoldBy,
+  soldByOf,
+  soldBySchema,
+  type WeightRule,
+  weightRuleOf,
+} from './units'
+import {
+  type ProductTileWire,
+  productsWire,
+  productTileWire,
   supplyLimitGroupWire,
   type TrolleyLineWire,
   type TrolleyWire,
@@ -64,6 +77,8 @@ export const NOTICES = {
     "The site's reply does not show this product in a form this adapter can read. Check the cart on the Woolworths site.",
   differs: (stored: number, requested: number) =>
     `The site stored ${stored}, not the ${requested} asked for. It may limit how many of this product an order can have, or the cart changed at the same time.`,
+  differsGrams: (stored: number, requested: number) =>
+    `The site stored ${stored} g, not the ${requested} g asked for. It may limit how much of this product an order can have, or the cart changed at the same time.`,
   /** `reason` is one of UNAVAILABLE_REASONS, never the site's text. */
   setAside: (reason: UnavailableReason) =>
     `The site put this product in the cart but set it aside (reason: ${reason}), so it is not in the subtotal and will not be in the order. It may be out of stock at this store: choose another product, or remove this one.`,
@@ -73,8 +88,21 @@ export const NOTICES = {
 const cartItemSchema = z.object({
   stockcode: z.number().int(),
   name: z.string(),
-  quantity: z.number(),
-  price: z.number().nullable().describe('Dollars for one unit. Null when the site gives none.'),
+  quantity: z
+    .number()
+    .describe('How many, or for a product sold by weight the kilograms (grams gives the same in grams).'),
+  soldBy: soldBySchema,
+  grams: z
+    .number()
+    .int()
+    .nullable()
+    .describe('For a product sold by weight, the grams in the cart. Null otherwise.'),
+  price: z
+    .number()
+    .nullable()
+    .describe(
+      'Dollars for one item, or for one kilogram when soldBy is "weight". Null when the site gives none.',
+    ),
   lineTotal: z.number().nullable().describe('price times quantity, in dollars.'),
   available: z.boolean(),
 })
@@ -96,7 +124,11 @@ export const cartSchema = z.object({
   /** Distinct products in the cart, as the site counts them. */
   itemCount: z.number().int().describe('Distinct products in the cart, set-aside lines included.'),
   /** Units across all products, as the site counts them. */
-  totalQuantity: z.number().int().describe('Units across all products, set-aside lines included.'),
+  totalQuantity: z
+    .number()
+    .describe(
+      'Units across all products, set-aside lines included. A product sold by weight counts its kilograms.',
+    ),
   /** The site's own notes about the cart, e.g. a minimum spend, then the adapter's. */
   notices: z
     .array(z.string())
@@ -108,10 +140,13 @@ function toCartItem(tile: TrolleyLineWire, available: boolean): Cart['items'][nu
   const quantity = tile.QuantityInTrolley ?? 0
   const price = tile.UnitSalePrice ?? null
   const lineTotal = tile.SalePrice ?? (price === null ? null : cents(price * quantity))
+  const soldBy = soldByOf(tile)
   return {
     stockcode: tile.Stockcode,
     name: productName(tile),
     quantity,
+    soldBy,
+    grams: soldBy === 'weight' ? gramsOf(quantity) : null,
     price,
     lineTotal,
     available,
@@ -122,6 +157,8 @@ interface TrolleyRead {
   readonly cart: Cart
   /** Quantity per stockcode, for every line read exactly once. */
   readonly quantities: ReadonlyMap<number, number>
+  /** The line per stockcode, for every line read exactly once: how its product is sold. */
+  readonly tiles: ReadonlyMap<number, TrolleyLineWire>
   /**
    * False when some line couldn't be read, a stockcode sat in two buckets, or the lines read don't
    * add up to the site's own count. A stockcode missing from `quantities` may then still be there.
@@ -150,11 +187,18 @@ function readTrolley(trolley: TrolleyWire): TrolleyRead {
 
   const counts = new Map<number, number>()
   const quantities = new Map<number, number>()
+  const tiles = new Map<number, TrolleyLineWire>()
   for (const tile of [...trolley.AvailableItems, ...unavailable.map((line) => line.tile)]) {
     counts.set(tile.Stockcode, (counts.get(tile.Stockcode) ?? 0) + 1)
     quantities.set(tile.Stockcode, tile.QuantityInTrolley ?? 0)
+    tiles.set(tile.Stockcode, tile)
   }
-  for (const [stockcode, count] of counts) if (count > 1) quantities.delete(stockcode)
+  for (const [stockcode, count] of counts) {
+    if (count > 1) {
+      quantities.delete(stockcode)
+      tiles.delete(stockcode)
+    }
+  }
   const complete =
     unreadable === 0 && quantities.size === counts.size && counts.size === trolley.TrolleyItemCount
 
@@ -173,7 +217,7 @@ function readTrolley(trolley: TrolleyWire): TrolleyRead {
     totalQuantity: trolley.TotalTrolleyItemQuantity,
     notices,
   }
-  return { cart, quantities, complete }
+  return { cart, quantities, tiles, complete }
 }
 
 /** A 2xx whose body says the site refused the change. */
@@ -185,17 +229,40 @@ function reportsRejection(body: unknown, isTrolley: boolean): boolean {
   return !isTrolley && (reply.data.Errors?.length ?? 0) > 0
 }
 
-interface WriteOutcome {
-  readonly quantity: number | null
-  readonly confirmed: boolean
-  readonly cart: Cart | null
-  readonly notices: string[]
+/** One line to write: its stockcode, the quantity in the site's own unit, and its grams if weighed. */
+interface WriteLine {
+  readonly stockcode: number
+  /** Items, or kilograms for a product sold by weight: what the update request carries. */
+  readonly quantity: number
+  /** For a product sold by weight, the grams asked for; null otherwise. */
+  readonly grams: number | null
 }
 
 interface LineOutcome {
+  /** What the site stored, in its own unit. */
   readonly quantity: number | null
+  /** What the site stored, in grams, for a line written by weight. */
+  readonly grams: number | null
   readonly confirmed: boolean
   readonly notices: string[]
+}
+
+/** The site stored `stored` for `line`: confirmed, with a notice when it isn't what was asked for. */
+function storedOutcome(line: WriteLine, stored: number): LineOutcome {
+  if (line.grams === null) {
+    const notices = stored === line.quantity ? [] : [NOTICES.differs(stored, line.quantity)]
+    return { quantity: stored, grams: null, confirmed: true, notices }
+  }
+  const grams = gramsOf(stored)
+  const notices = grams === line.grams ? [] : [NOTICES.differsGrams(grams, line.grams)]
+  return { quantity: stored, grams, confirmed: true, notices }
+}
+
+const UNREADABLE: LineOutcome = {
+  quantity: null,
+  grams: null,
+  confirmed: false,
+  notices: [NOTICES.lineUnreadable],
 }
 
 /**
@@ -203,26 +270,23 @@ interface LineOutcome {
  * UpdatedItems, and none for a line set to 0. A line asked for more than 0 that the reply leaves out,
  * or shows twice, is unconfirmed.
  */
-function readUpdatedItems(
-  items: readonly TrolleyLineWire[],
-  lines: readonly { readonly stockcode: number; readonly quantity: number }[],
-): LineOutcome[] {
+function readUpdatedItems(items: readonly TrolleyLineWire[], lines: readonly WriteLine[]): LineOutcome[] {
   const counts = new Map<number, number>()
   for (const tile of items) counts.set(tile.Stockcode, (counts.get(tile.Stockcode) ?? 0) + 1)
-  return lines.map(({ stockcode, quantity: requested }): LineOutcome => {
-    const count = counts.get(stockcode) ?? 0
+  return lines.map((line): LineOutcome => {
+    const count = counts.get(line.stockcode) ?? 0
     if (count === 0) {
-      return requested === 0
-        ? { quantity: 0, confirmed: true, notices: [] }
-        : { quantity: null, confirmed: false, notices: [NOTICES.lineUnreadable] }
+      return line.quantity === 0
+        ? { quantity: 0, grams: line.grams === null ? null : 0, confirmed: true, notices: [] }
+        : { ...UNREADABLE, notices: [...UNREADABLE.notices] }
     }
-    const tile = items.find((item) => item.Stockcode === stockcode)
+    const tile = items.find((item) => item.Stockcode === line.stockcode)
     const stored = tile?.QuantityInTrolley
     if (count > 1 || stored === null || stored === undefined)
-      return { quantity: null, confirmed: false, notices: [NOTICES.lineUnreadable] }
-    const notices = stored === requested ? [] : [NOTICES.differs(stored, requested)]
-    if (stored > 0 && tile?.IsAvailable === false) notices.push(NOTICES.setAside('unavailable'))
-    return { quantity: stored, confirmed: true, notices }
+      return { ...UNREADABLE, notices: [...UNREADABLE.notices] }
+    const outcome = storedOutcome(line, stored)
+    if (stored > 0 && tile?.IsAvailable === false) outcome.notices.push(NOTICES.setAside('unavailable'))
+    return outcome
   })
 }
 
@@ -234,7 +298,7 @@ function readUpdatedItems(
  */
 async function setQuantities(
   ctx: ToolContext,
-  lines: readonly { readonly stockcode: number; readonly quantity: number }[],
+  lines: readonly WriteLine[],
   stockcodePath: (index: number) => readonly InputPathSegment[],
 ): Promise<{ readonly lines: LineOutcome[]; readonly cart: Cart | null; readonly notices: string[] }> {
   // The site answers an update it won't take with a 400 and "The request is invalid." The request is
@@ -259,28 +323,22 @@ async function setQuantities(
     const updated = trolleyUpdateWire.safeParse(body)
     if (updated.success)
       return { lines: readUpdatedItems(updated.data.UpdatedItems, lines), cart: null, notices: [] }
-    const unconfirmed = { quantity: null, confirmed: false, notices: [NOTICES.unconfirmed] }
+    const unconfirmed = { quantity: null, grams: null, confirmed: false, notices: [NOTICES.unconfirmed] }
     return { lines: lines.map(() => unconfirmed), cart: null, notices: [NOTICES.unconfirmed] }
   }
   const read = readTrolley(trolley.data)
-  const outcomes = lines.map(({ stockcode, quantity: requested }): LineOutcome => {
+  const outcomes = lines.map((line): LineOutcome => {
     // A line the reply doesn't show was removed, unless the reply has lines the adapter can't read.
-    const stored = read.quantities.get(stockcode) ?? (read.complete ? 0 : null)
-    if (stored === null) return { quantity: null, confirmed: false, notices: [NOTICES.lineUnreadable] }
-    const notices = stored === requested ? [] : [NOTICES.differs(stored, requested)]
+    const stored = read.quantities.get(line.stockcode) ?? (read.complete ? 0 : null)
+    if (stored === null) return { ...UNREADABLE, notices: [...UNREADABLE.notices] }
+    const outcome = storedOutcome(line, stored)
     // Stored, but set aside: out of stock, say. The write worked; the order won't have it.
-    const aside = stored > 0 ? read.cart.unavailable.find((item) => item.stockcode === stockcode) : undefined
-    if (aside !== undefined) notices.push(NOTICES.setAside(aside.reason))
-    return { quantity: stored, confirmed: true, notices }
+    const aside =
+      stored > 0 ? read.cart.unavailable.find((item) => item.stockcode === line.stockcode) : undefined
+    if (aside !== undefined) outcome.notices.push(NOTICES.setAside(aside.reason))
+    return outcome
   })
   return { lines: outcomes, cart: read.cart, notices: [] }
-}
-
-/** Sets one line's absolute quantity, and reports what the site stored. */
-async function setQuantity(ctx: ToolContext, stockcode: number, requested: number): Promise<WriteOutcome> {
-  const { lines, cart } = await setQuantities(ctx, [{ stockcode, quantity: requested }], () => ['stockcode'])
-  const [line] = lines as [LineOutcome]
-  return { quantity: line.quantity, confirmed: line.confirmed, cart, notices: line.notices }
 }
 
 /**
@@ -297,13 +355,184 @@ async function trolleyBeforeWrite(ctx: ToolContext): Promise<TrolleyRead> {
   return readTrolley(await getJson(ctx, PATHS.trolley, trolleyWire, { fresh: true }))
 }
 
+/**
+ * The products named, from the site's own catalogue, so the cart tools know which are sold by
+ * weight before they write: one request for all of them, which the runtime may answer from its
+ * catalogue cache. A product the answer leaves out is missing from the map.
+ */
+async function productsByStockcode(
+  ctx: ToolContext,
+  stockcodes: readonly number[],
+): Promise<ReadonlyMap<number, ProductTileWire>> {
+  const products = new Map<number, ProductTileWire>()
+  if (stockcodes.length === 0) return products
+  // Sorted, so the same products are the same request, and the runtime's cache can answer it.
+  const sorted = [...new Set(stockcodes)].sort((a, b) => a - b)
+  const body = await getJson(ctx, PATHS.products(sorted), productsWire)
+  for (const element of body) {
+    const tile = productTileWire.safeParse(element)
+    if (tile.success && sorted.includes(tile.data.Stockcode)) products.set(tile.data.Stockcode, tile.data)
+  }
+  return products
+}
+
+/** A line as a tool's input gives it, before the adapter knows how its product is sold. */
+interface LineRequest {
+  readonly stockcode: number
+  readonly mode: 'add' | 'set'
+  readonly quantity?: number | undefined
+  readonly grams?: number | undefined
+  /** Where the line sits in the tool's input, for refusals: [] for a one-product tool. */
+  readonly at: readonly InputPathSegment[]
+}
+
+/** A line ready to write, and what the tool's answer says about it. */
+interface PlannedLine extends WriteLine {
+  readonly mode: 'add' | 'set'
+  readonly soldBy: SoldBy | null
+  /** The line's quantity before the call, in the site's unit. Null for a set, which reads nothing. */
+  readonly previousQuantity: number | null
+  readonly at: readonly InputPathSegment[]
+}
+
+function refuse(
+  at: readonly InputPathSegment[],
+  field: string,
+  reason: 'missing' | 'not-allowed' | 'too-small' | 'too-large' | 'over-total' | 'not-accepted',
+  limit?: number,
+): ValetError {
+  return new ValetError('tool-input', 'invalid', {
+    path: [...at, field],
+    reason,
+    ...(limit === undefined ? {} : { limit }),
+  })
+}
+
+/** A line the call empties: a set to 0, by quantity or grams. It needs no unit, and no read. */
+function empties(line: LineRequest): boolean {
+  return line.mode === 'set' && (line.quantity === 0 || line.grams === 0)
+}
+
+/**
+ * Turns the input's lines into writes. An add reads the trolley first (its quantity is on top of
+ * what is there); every line that puts something in the cart needs to know how its product is sold,
+ * from the trolley when the line is there already, otherwise from one catalogue request for all of
+ * them. Weight is taken only as grams and counts only as quantity, so a count never becomes
+ * kilograms (valet-feedback#38: quantity 2 of a "per 100g" product stored 2 kg).
+ */
+async function planLines(ctx: ToolContext, requests: readonly LineRequest[]): Promise<PlannedLine[]> {
+  let read: TrolleyRead | null = null
+  if (requests.some((line) => line.mode === 'add')) {
+    read = await trolleyBeforeWrite(ctx)
+    // The write replaces the line's quantity, so a line hidden in a bucket the adapter can't read
+    // would be overwritten with just the added amount. Refuse rather than shrink it. A line the
+    // adapter can't read means the trolley's item shape isn't the one it expects.
+    if (!read.complete) throw new ValetError('tool-run', 'site-changed')
+  }
+  const known = new Map<number, ProductTileWire>(read?.tiles ?? [])
+  const unknown = requests
+    .filter((line) => !empties(line) && !known.has(line.stockcode))
+    .map((line) => line.stockcode)
+  for (const [stockcode, tile] of await productsByStockcode(ctx, unknown)) known.set(stockcode, tile)
+
+  return requests.map((line): PlannedLine => {
+    const previousQuantity = line.mode === 'add' ? (read?.quantities.get(line.stockcode) ?? 0) : null
+    const tile = known.get(line.stockcode)
+    if (empties(line)) {
+      const soldBy = tile === undefined ? null : soldByOf(tile)
+      const grams = soldBy === 'weight' ? 0 : null
+      return {
+        stockcode: line.stockcode,
+        mode: line.mode,
+        soldBy,
+        previousQuantity,
+        quantity: 0,
+        grams,
+        at: line.at,
+      }
+    }
+    // Not in the site's catalogue: the site wouldn't take it either.
+    if (tile === undefined) throw refuse(line.at, 'stockcode', 'not-accepted')
+    const soldBy = soldByOf(tile)
+    // A unit this adapter doesn't know: neither a count nor grams can be trusted to mean it.
+    if (soldBy === null) throw new ValetError('tool-run', 'site-changed')
+    const rule = weightRuleOf(tile)
+    if (soldBy === 'weight' && rule !== null) {
+      return planWeight(line, rule, previousQuantity)
+    }
+    if (line.grams !== undefined) throw refuse(line.at, 'quantity', 'missing')
+    // An add's quantity defaults to 1; a set needs one.
+    const quantity = line.quantity ?? (line.mode === 'add' ? 1 : undefined)
+    if (quantity === undefined) throw refuse(line.at, 'quantity', 'missing')
+    const requested = line.mode === 'add' ? (previousQuantity ?? 0) + quantity : quantity
+    if (requested > MAX_LINE_QUANTITY) throw overTotal([...line.at, 'quantity'])
+    return {
+      stockcode: line.stockcode,
+      mode: line.mode,
+      soldBy,
+      previousQuantity,
+      quantity: requested,
+      grams: null,
+      at: line.at,
+    }
+  })
+}
+
+function planWeight(line: LineRequest, rule: WeightRule, previousQuantity: number | null): PlannedLine {
+  // A count for a product sold by weight is refused, never turned into kilograms.
+  if (line.grams === undefined) throw refuse(line.at, 'grams', 'missing')
+  if (line.grams % rule.stepGrams !== 0) throw refuse(line.at, 'grams', 'not-allowed', rule.stepGrams)
+  const previousGrams = previousQuantity === null ? 0 : gramsOf(previousQuantity)
+  const grams = line.mode === 'add' ? previousGrams + line.grams : line.grams
+  if (grams < rule.minGrams) throw refuse(line.at, 'grams', 'too-small', rule.minGrams)
+  if (grams > rule.maxGrams) {
+    throw line.mode === 'add'
+      ? refuse(line.at, 'grams', 'over-total', rule.maxGrams)
+      : refuse(line.at, 'grams', 'too-large', rule.maxGrams)
+  }
+  return {
+    stockcode: line.stockcode,
+    mode: line.mode,
+    soldBy: 'weight',
+    previousQuantity,
+    quantity: kilogramsOf(grams),
+    grams,
+    at: line.at,
+  }
+}
+
+/** Plans and writes the lines in one update request. */
+async function writeLines(
+  ctx: ToolContext,
+  requests: readonly LineRequest[],
+): Promise<{
+  readonly planned: PlannedLine[]
+  readonly lines: LineOutcome[]
+  readonly cart: Cart | null
+  readonly notices: string[]
+}> {
+  const planned = await planLines(ctx, requests)
+  const outcome = await setQuantities(ctx, planned, (index) => [...(planned[index]?.at ?? []), 'stockcode'])
+  return { planned, ...outcome }
+}
+
 const writeOutput = {
   stockcode: z.number().int(),
   /** The line's quantity in the cart the site sent back. Null when the reply didn't show it. */
   quantity: z
     .number()
     .nullable()
-    .describe("The line's quantity in the cart the site sent back. Null when the reply didn't show it."),
+    .describe(
+      "The line's quantity in the cart the site sent back: items, or kilograms for a product sold by weight. Null when the reply didn't show it.",
+    ),
+  /** The same in grams, for a product sold by weight. */
+  grams: z
+    .number()
+    .int()
+    .nullable()
+    .describe(
+      "For a product sold by weight, the line's grams in the cart the site sent back. Null otherwise.",
+    ),
   /** True when `quantity` is the site's own. False means the change may or may not have happened. */
   confirmed: z
     .boolean()
@@ -316,6 +545,48 @@ const writeOutput = {
   notices: z
     .array(z.string())
     .describe('Notes on the write, e.g. that the site stored less than asked, or set the product aside.'),
+}
+
+const lineAnswer = {
+  soldBy: soldBySchema,
+  /** What the write asked the site to store, in its own unit. */
+  requestedQuantity: z
+    .number()
+    .describe('What the write asked the site to store: items, or kilograms for a product sold by weight.'),
+  requestedGrams: z
+    .number()
+    .int()
+    .nullable()
+    .describe('For a product sold by weight, the grams the write asked the site to store. Null otherwise.'),
+}
+
+/** The quantity field of the one-product cart tools and update_cart's lines. */
+function quantityField(description: string) {
+  return z.number().int().min(0).max(MAX_LINE_QUANTITY).optional().describe(description)
+}
+
+const gramsField = z
+  .number()
+  .int()
+  .min(0)
+  .max(MAX_LINE_GRAMS)
+  .optional()
+  .describe(
+    'Only for a product sold by weight (soldBy "weight", e.g. deli "per 100g"): the weight in grams, a whole number and a multiple of its weight.stepGrams, at least weight.minGrams. 200 is 200 g. Give grams or quantity, not both.',
+  )
+
+/** Refuses a line that gives both a count and a weight. */
+function oneAmount(
+  line: { quantity?: number | undefined; grams?: number | undefined },
+  check: z.RefinementCtx,
+) {
+  if (line.quantity !== undefined && line.grams !== undefined)
+    check.addIssue({
+      code: 'custom',
+      path: ['grams'],
+      message: 'quantity or grams',
+      params: { reason: 'not-allowed' },
+    })
 }
 
 /**
@@ -347,55 +618,79 @@ export const getCart = tool({
   },
 })
 
+/** One write's answer for a one-product tool. */
+function singleAnswer(result: Awaited<ReturnType<typeof writeLines>>) {
+  const [planned] = result.planned as [PlannedLine]
+  const [line] = result.lines as [LineOutcome]
+  return {
+    planned,
+    answer: {
+      stockcode: planned.stockcode,
+      soldBy: planned.soldBy,
+      requestedQuantity: planned.quantity,
+      requestedGrams: planned.grams,
+      quantity: line.quantity,
+      grams: line.grams,
+      confirmed: line.confirmed,
+      cart: result.cart,
+      notices: line.notices,
+    },
+  }
+}
+
 export const addToCart = tool({
-  input: z.object({
-    stockcode: stockcodeSchema,
-    quantity: z
-      .number()
-      .int()
-      .min(1)
-      .max(MAX_LINE_QUANTITY)
-      .default(1)
-      .describe(
-        `How many to add on top of any already in the cart (default 1). A line holds at most ${MAX_LINE_QUANTITY} of one product.`,
-      ),
-  }),
+  input: z
+    .object({
+      stockcode: stockcodeSchema,
+      quantity: quantityField(
+        `Only for a product sold by the item: how many to add on top of any already in the cart (default 1). A line holds at most ${MAX_LINE_QUANTITY} of one product.`,
+      ).refine((quantity) => quantity !== 0, { params: { reason: 'too-small', limit: 1 } }),
+      grams: gramsField.refine((grams) => grams !== 0, { params: { reason: 'too-small', limit: 1 } }),
+    })
+    .superRefine(oneAmount),
   output: z.object({
     ...writeOutput,
-    previousQuantity: z.number().describe('The quantity in the cart before the call.'),
-    /** previousQuantity plus the quantity added: what the write asked the site to store. */
-    requestedQuantity: z.number().describe('previousQuantity plus the quantity added.'),
+    ...lineAnswer,
+    previousQuantity: z
+      .number()
+      .describe(
+        'The quantity in the cart before the call: items, or kilograms for a product sold by weight.',
+      ),
   }),
   async run(ctx, input) {
     return withLogin(ctx, async () => {
-      const read = await trolleyBeforeWrite(ctx)
-      // The write replaces the line's quantity, so a line hidden in a bucket the adapter can't read
-      // would be overwritten with just the added amount. Refuse rather than shrink it. A line the
-      // adapter can't read means the trolley's item shape isn't the one it expects.
-      if (!read.complete) throw new ValetError('tool-run', 'site-changed')
-      const previousQuantity = read.quantities.get(input.stockcode) ?? 0
-      const requestedQuantity = previousQuantity + input.quantity
-      if (requestedQuantity > MAX_LINE_QUANTITY) throw overTotal(['quantity'])
-      const outcome = await setQuantity(ctx, input.stockcode, requestedQuantity)
-      return { stockcode: input.stockcode, previousQuantity, requestedQuantity, ...outcome }
+      const result = await writeLines(ctx, [{ ...input, mode: 'add', at: [] }])
+      const { planned, answer } = singleAnswer(result)
+      return { ...answer, previousQuantity: planned.previousQuantity ?? 0 }
     })
   },
 })
 
 export const setCartQuantity = tool({
-  input: z.object({
-    stockcode: stockcodeSchema,
-    quantity: z
-      .number()
-      .int()
-      .min(0)
-      .max(MAX_LINE_QUANTITY)
-      .describe(`The line's new quantity, at most ${MAX_LINE_QUANTITY}. 0 removes the product.`),
-  }),
-  output: z.object({ ...writeOutput, requestedQuantity: z.number() }),
+  input: z
+    .object({
+      stockcode: stockcodeSchema,
+      quantity: quantityField(
+        `Only for a product sold by the item: the line's new quantity, at most ${MAX_LINE_QUANTITY}. 0 removes the product, whichever way it is sold.`,
+      ),
+      grams: gramsField,
+    })
+    .superRefine((line, check) => {
+      oneAmount(line, check)
+      if (line.quantity === undefined && line.grams === undefined)
+        check.addIssue({
+          code: 'custom',
+          path: ['quantity'],
+          message: 'required',
+          params: { reason: 'missing' },
+        })
+    }),
+  output: z.object({ ...writeOutput, ...lineAnswer }),
   async run(ctx, input) {
-    const outcome = await withLogin(ctx, () => setQuantity(ctx, input.stockcode, input.quantity))
-    return { stockcode: input.stockcode, requestedQuantity: input.quantity, ...outcome }
+    return withLogin(
+      ctx,
+      async () => singleAnswer(await writeLines(ctx, [{ ...input, mode: 'set', at: [] }])).answer,
+    )
   },
 })
 
@@ -422,11 +717,27 @@ export const removeFromCart = tool({
       // anyway: the read may be the runtime's cached trolley, and setting 0 is right either way.
       const read = await trolleyBeforeWrite(ctx)
       const wasInCart = read.quantities.has(input.stockcode) ? true : read.complete ? false : null
-      const outcome = await setQuantity(ctx, input.stockcode, 0)
+      const tile = read.tiles.get(input.stockcode)
+      const weighed = tile !== undefined && soldByOf(tile) === 'weight'
+      const { lines, cart } = await setQuantities(
+        ctx,
+        [{ stockcode: input.stockcode, quantity: 0, grams: weighed ? 0 : null }],
+        () => ['stockcode'],
+      )
+      const [outcome] = lines as [LineOutcome]
       const removed =
         outcome.quantity === null || wasInCart === null ? null : wasInCart && outcome.quantity === 0
       const notices = wasInCart === false ? [...outcome.notices, NOTICES.notInCart] : outcome.notices
-      return { stockcode: input.stockcode, wasInCart, removed, ...outcome, notices }
+      return {
+        stockcode: input.stockcode,
+        quantity: outcome.quantity,
+        grams: outcome.grams,
+        confirmed: outcome.confirmed,
+        cart,
+        wasInCart,
+        removed,
+        notices,
+      }
     })
   },
 })
@@ -443,23 +754,19 @@ const batchLineSchema = z
   .object({
     stockcode: stockcodeSchema,
     /** With mode "add", how many to add (at least 1); with "set", the line's new quantity (0 removes it). */
-    quantity: z
-      .number()
-      .int()
-      .min(0)
-      .max(MAX_LINE_QUANTITY)
-      .optional()
-      .describe(
-        `With mode "add", how many to add (default 1). With mode "set", required: the line's new quantity, 0 removes it. A line holds at most ${MAX_LINE_QUANTITY} of one product.`,
-      ),
+    quantity: quantityField(
+      `Only for a product sold by the item. With mode "add", how many to add (default 1). With mode "set", the line's new quantity; 0 removes the product, whichever way it is sold. A line holds at most ${MAX_LINE_QUANTITY} of one product.`,
+    ),
+    grams: gramsField,
     mode: z
       .enum(['add', 'set'])
       .default('add')
-      .describe('"add" adds to the quantity already in the cart; "set" replaces it.'),
+      .describe('"add" adds to what is already in the cart; "set" replaces it.'),
   })
   .superRefine((line, check) => {
-    // A set with no quantity would otherwise set 1, never what was meant.
-    if (line.mode === 'set' && line.quantity === undefined)
+    oneAmount(line, check)
+    // A set with neither would otherwise set 1, never what was meant.
+    if (line.mode === 'set' && line.quantity === undefined && line.grams === undefined)
       check.addIssue({
         code: 'custom',
         path: ['quantity'],
@@ -473,12 +780,20 @@ const batchLineSchema = z
         message: 'at least 1',
         params: { reason: 'too-small', limit: 1 },
       })
+    if (line.mode === 'add' && line.grams === 0)
+      check.addIssue({
+        code: 'custom',
+        path: ['grams'],
+        message: 'at least 1',
+        params: { reason: 'too-small', limit: 1 },
+      })
   })
 
 /**
  * Many lines in one call (D-pacing): the agent sends a whole shopping list at once instead of one
- * paced call per product. The site gets one trolley read (only when a line adds) and one update
- * carrying every line, so a 30-item shop costs two requests, not thirty.
+ * paced call per product. The site gets one trolley read (only when a line adds), one catalogue read
+ * (only for products the trolley doesn't already show) and one update carrying every line, so a
+ * 30-item shop costs three requests, not thirty.
  */
 export const updateCart = tool({
   input: z.object({
@@ -507,11 +822,16 @@ export const updateCart = tool({
       z.object({
         stockcode: z.number().int(),
         mode: z.enum(['add', 'set']),
+        ...lineAnswer,
         /** The quantity before the call, as read from the site. Null for a set, which reads nothing. */
-        previousQuantity: z.number().nullable(),
-        /** What the write asked the site to store for this line. */
-        requestedQuantity: z.number(),
+        previousQuantity: z
+          .number()
+          .nullable()
+          .describe(
+            'For an add, the quantity before the call, in the same unit as quantity. Null for a set.',
+          ),
         quantity: writeOutput.quantity,
+        grams: writeOutput.grams,
         confirmed: writeOutput.confirmed,
         notices: writeOutput.notices,
       }),
@@ -521,31 +841,28 @@ export const updateCart = tool({
   }),
   async run(ctx, input) {
     return withLogin(ctx, async () => {
-      let quantities: ReadonlyMap<number, number> = new Map()
-      if (input.items.some((line) => line.mode === 'add')) {
-        const read = await trolleyBeforeWrite(ctx)
-        // As in add_to_cart: an add over a line the adapter can't read would shrink it.
-        if (!read.complete) throw new ValetError('tool-run', 'site-changed')
-        quantities = read.quantities
-      }
-      const planned = input.items.map((line) => {
-        const previousQuantity = line.mode === 'add' ? (quantities.get(line.stockcode) ?? 0) : null
-        // The schema refuses a set without a quantity; an add's defaults to 1.
-        const quantity = line.quantity ?? 1
-        const requestedQuantity = line.mode === 'add' ? (previousQuantity ?? 0) + quantity : quantity
-        return { stockcode: line.stockcode, mode: line.mode, previousQuantity, requestedQuantity }
-      })
-      const over = planned.findIndex((line) => line.requestedQuantity > MAX_LINE_QUANTITY)
-      if (over !== -1) throw overTotal(['items', over, 'quantity'])
-      const outcome = await setQuantities(
+      const result = await writeLines(
         ctx,
-        planned.map((line) => ({ stockcode: line.stockcode, quantity: line.requestedQuantity })),
-        (index) => ['items', index, 'stockcode'],
+        input.items.map((line, index) => ({ ...line, at: ['items', index] })),
       )
       return {
-        items: planned.map((line, index) => ({ ...line, ...(outcome.lines[index] as LineOutcome) })),
-        cart: outcome.cart,
-        notices: outcome.notices,
+        items: result.planned.map((line, index) => {
+          const outcome = result.lines[index] as LineOutcome
+          return {
+            stockcode: line.stockcode,
+            mode: line.mode,
+            soldBy: line.soldBy,
+            requestedQuantity: line.quantity,
+            requestedGrams: line.grams,
+            previousQuantity: line.previousQuantity,
+            quantity: outcome.quantity,
+            grams: outcome.grams,
+            confirmed: outcome.confirmed,
+            notices: outcome.notices,
+          }
+        }),
+        cart: result.cart,
+        notices: result.notices,
       }
     })
   },

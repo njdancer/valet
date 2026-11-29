@@ -28,46 +28,62 @@ All site calls are in-page `fetch`es with paths relative to the page, so cookies
 browser and the same code serves both origins. Output is reshaped into plain fields; raw
 Woolworths JSON never reaches the client.
 
-| Tool                 | Side effect | Login  | Site calls                                             |
-| -------------------- | ----------- | ------ | ------------------------------------------------------ |
-| `search_products`    | read        | no     | `POST /apis/ui/Search/products`                        |
-| `get_product`        | read        | no     | `GET /apis/ui/product/detail/:stockcode`               |
-| `get_cart`           | read        | ensure | `GET /apis/ui/Trolley`                                 |
-| `add_to_cart`        | write       | ensure | `GET /apis/ui/Trolley`, then `POST …/update`           |
-| `set_cart_quantity`  | write       | ensure | `POST /api/v3/ui/trolley/update`                       |
-| `remove_from_cart`   | write       | ensure | `GET /apis/ui/Trolley`, then `POST …/update`           |
-| `list_pickup_times`  | read        | no     | `GET …/fulfilment/stores`, `GET …/fulfilment/windows`  |
-| `choose_pickup_time` | write       | ensure | both, `POST /apis/ui/Fulfilment`, `GET …/DeliveryInfo` |
-| `find_stores`        | read        | no     | `GET /api/v3/ui/fulfilment/stores`                     |
-| `apply_store`        | write       | no     | `GET …/DeliveryInfo`, then `POST /apis/ui/Fulfilment`  |
+| Tool                 | Side effect | Login  | Site calls                                                       |
+| -------------------- | ----------- | ------ | ---------------------------------------------------------------- |
+| `search_products`    | read        | no     | `POST /apis/ui/Search/products`                                  |
+| `get_product`        | read        | no     | `GET /apis/ui/product/detail/:stockcode`                         |
+| `get_cart`           | read        | ensure | `GET /apis/ui/Trolley`                                           |
+| `add_to_cart`        | write       | ensure | `GET /apis/ui/Trolley`, `GET …/products`, `POST …/update`        |
+| `set_cart_quantity`  | write       | ensure | `GET /apis/ui/products/:stockcodes`, `POST …/update`             |
+| `remove_from_cart`   | write       | ensure | `GET /apis/ui/Trolley`, then `POST …/update`                     |
+| `update_cart`        | write       | ensure | `GET /apis/ui/Trolley` (adds), `GET …/products`, `POST …/update` |
+| `list_pickup_times`  | read        | no     | `GET …/fulfilment/stores`, `GET …/fulfilment/windows`            |
+| `choose_pickup_time` | write       | ensure | both, `POST /apis/ui/Fulfilment`, `GET …/DeliveryInfo`           |
+| `find_stores`        | read        | no     | `GET /api/v3/ui/fulfilment/stores`                               |
+| `apply_store`        | write       | no     | `GET …/DeliveryInfo`, then `POST /apis/ui/Fulfilment`            |
 
 The last two serve the [store setting](#store) and are run only by Valet. An MCP client is never
 told about them and can't call them.
 
 - **`search_products { query, page = 1, pageSize = 12 (≤ 36), specialsOnly = false }`** returns
-  `{ total, suggestedQuery, products: [{ stockcode, name, brand, size, price, cupPrice, wasPrice,
-onSpecial, available, imageUrl }] }`. `wasPrice` is set only for specials whose was-price is above
+  `{ total, suggestedQuery, products: [{ stockcode, name, brand, size, price, soldBy, weight,
+cupPrice, wasPrice, onSpecial, available, imageUrl }] }`. `wasPrice` is set only for specials whose was-price is above
   the price. `imageUrl` is null unless it is https. The query goes in the POST body, never the URL.
+- **Sold by weight.** `soldBy` is `"each"` or `"weight"` (the site's `Unit` "KG", such as deli
+  products "per 100g"; null for a unit the adapter doesn't know). For a weighed product `price` is
+  per kilogram and `weight { minGrams, stepGrams, maxGrams }` says what a cart line may hold: for the
+  live deli ham 129693, `MinimumQuantity` 0.1 kg and `IncrementalMinimumQuantity` 100 g give 100,
+  100 and 5000 (the adapter's own 5 kg guard, under the site's 10 kg `SupplyLimit`). The site keeps
+  a weighed line in kilograms, so `quantity: 2` stored 2 kg (valet-feedback#38). The cart tools
+  take weight only as whole `grams` and counts only as `quantity`: a count for a weighed product is
+  refused (`grams` `missing`), as are grams for one sold by the item (`quantity` `missing`), grams
+  off its steps (`not-allowed`), under its minimum (`too-small`) or over its maximum (`too-large`,
+  or `over-total` for an add). Before writing, each line that puts something in the cart is looked
+  up: in the trolley an add has read, otherwise in one `GET /apis/ui/products/:stockcodes` for all
+  the new products of the call (comma separated, sorted, cached like the rest of the catalogue).
+  Setting 0 (by `quantity` or `grams`) needs no look-up. Unverified: what the live site does with
+  grams off the 100 g steps, which is why the adapter never sends them.
 - **`get_product { stockcode }`** returns the summary fields plus `description` (HTML turned into
   plain text), `ingredients`, `allergens { contains, mayBePresent, statement }`, `dietary`,
   `healthStarRating`, `countryOfOrigin`, `category { department, aisle }` and `nutrition
 { servingSize, servingsPerPack, per100: [{ nutrient, amount }] }` (null when there's no panel).
 - **`get_cart {}`** returns `{ items, unavailable, subtotal, savings, itemCount, totalQuantity,
-notices }`. Each item is `{ stockcode, name, quantity, price, lineTotal, available }`; an
+notices }`. Each item is `{ stockcode, name, quantity, soldBy, grams, price, lineTotal, available }`
+  (`quantity` in kilograms and `grams` set for a weighed line); an
   unavailable one adds a `reason` for the trolley bucket it came from (`unavailable`,
   `over-supply-limit`, `over-stock-limit`, `conflicted`, `restricted`, `needs-id-verification`, …).
   `itemCount` is distinct products and `totalQuantity` units, both as the site counts them.
   `notices` are the site's own cart messages, such as a minimum spend, then the adapter's.
-- **`add_to_cart { stockcode, quantity = 1 }`** reads the current quantity and sets
+- **`add_to_cart { stockcode, quantity = 1 | grams }`** reads the current quantity and sets
   current + quantity, because the update endpoint sets absolute quantities. It refuses to go over
   20 on one line (D54), makes no write if the call is cancelled after the read, and makes no write if
   the trolley it read isn't complete (below), since the write could shrink a line it can't see
   (`tool-run` / `site-changed`).
-- **`set_cart_quantity { stockcode, quantity 0..20 }`** makes one write. **`remove_from_cart
+- **`set_cart_quantity { stockcode, quantity 0..20 | grams }`** makes one write, after the look-up. **`remove_from_cart
 { stockcode }`** reads the trolley first (the runtime's cached copy when it has one), so it can say
   whether the product was there, then writes quantity 0.
-- **`update_cart { items: [{ stockcode, quantity, mode }] }`**: `quantity` defaults to 1 for an add
-  and is required for a set, so a set without one is refused rather than setting 1. A product may
+- **`update_cart { items: [{ stockcode, quantity | grams, mode }] }`**: `quantity` defaults to 1 for
+  an add of a product sold by the item, and a set needs `quantity` or `grams`, so a set without one is refused rather than setting 1. A product may
   appear once; a refusal names the line (`items[2].stockcode`, `duplicate`).
 
 Input refusals say where and why, from Valet's fixed vocabulary (core's `input-issue.ts`): a line
@@ -77,8 +93,8 @@ The fake answers an unknown stockcode that way; what the live site sends is unve
 
 ### What the write tools report
 
-Every write returns `{ stockcode, quantity, confirmed, cart, notices }`, plus `requestedQuantity`
-(and `previousQuantity` for `add_to_cart`), or `wasInCart` and `removed` for `remove_from_cart`:
+Every write returns `{ stockcode, quantity, grams, confirmed, cart, notices }`, plus `soldBy`,
+`requestedQuantity` and `requestedGrams` (and `previousQuantity` for `add_to_cart`), or `wasInCart` and `removed` for `remove_from_cart`:
 
 - **The live site's reply** (signed in, 2026-11-27) is not the trolley but the lines the update
   changed, in `UpdatedItems`, with totals. `quantity` is the line's `QuantityInTrolley` there and

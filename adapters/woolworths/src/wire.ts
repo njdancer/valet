@@ -17,8 +17,24 @@ export const productTileWire = z.object({
   IsOnSpecial: z.boolean().nullish(),
   IsAvailable: z.boolean().nullish(),
   MediumImageFile: z.string().nullish(),
-  /** The line's quantity in the trolley (live, 2026-11-27). */
+  /**
+   * The line's quantity in the trolley (live, 2026-11-27), in the product's Unit: kilograms for a
+   * product sold by weight (2 is 2 kg, live 2026-11-29).
+   */
   QuantityInTrolley: z.number().nullish(),
+  /**
+   * How the product is sold (live, 2026-11-29): "Each", or "KG" for one sold by weight, such as
+   * deli meat "per 100g" (stockcode 129693: Unit "KG", MinimumQuantity 0.1, IncrementalMinimumQuantity
+   * 100 with IncrementalMinimumQuantityUnit "g", SupplyLimit 10, Price 24 per kg).
+   */
+  Unit: z.string().nullish(),
+  /** The least a line may hold, in Unit: 0.1 (kg) for the deli ham above, 1 for "Each". */
+  MinimumQuantity: z.number().nullish(),
+  /** The weight the product is priced and cut by, e.g. 100 with unit "g"; null for "Each". */
+  IncrementalMinimumQuantity: z.number().nullish(),
+  IncrementalMinimumQuantityUnit: z.string().nullish(),
+  /** The most one order may have, in Unit: 10 kg for the deli ham, often 36 for "Each". */
+  SupplyLimit: z.number().nullish(),
 })
 export type ProductTileWire = z.infer<typeof productTileWire>
 
@@ -68,6 +84,12 @@ export const productDetailWire = z.object({
 export type ProductDetailWire = z.infer<typeof productDetailWire>
 
 /**
+ * GET /apis/ui/products/:stockcodes, several products by stockcode, comma separated (live,
+ * anonymous, 2026-11-29): an array of product tiles. Elements are parsed one by one.
+ */
+export const productsWire = z.array(z.unknown())
+
+/**
  * The trolley's other buckets. The captured trolley had every one of them empty, so the item shape
  * is unconfirmed: elements stay unknown here and are parsed one by one, so an item in an unexpected
  * shape is counted as unreadable instead of failing the whole trolley.
@@ -92,7 +114,8 @@ export const trolleyWire = z.object({
   RestrictedBySellerDeliverabilityItems: unconfirmedBucket,
   BundleItems: unconfirmedBucket,
   Totals: z.object({ SubTotal: z.number(), TotalSavings: z.number() }),
-  TotalTrolleyItemQuantity: z.number().int(),
+  /** Units across the lines; a line sold by weight counts its kilograms, so not always whole. */
+  TotalTrolleyItemQuantity: z.number(),
   TrolleyItemCount: z.number().int(),
   Errors: z.array(z.object({ Message: z.string().nullish() })).nullish(),
 })
