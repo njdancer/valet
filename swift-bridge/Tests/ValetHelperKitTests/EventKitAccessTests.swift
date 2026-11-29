@@ -1,6 +1,7 @@
 // The reader helper's Calendar and Reminders requests: what it accepts and refuses. These never
 // touch the Mac's real calendars; the CI runner has no access to them anyway.
 
+import CoreGraphics
 import Foundation
 import XCTest
 
@@ -123,6 +124,40 @@ final class EventKitAccessTests: XCTestCase {
     refused(#"{"v":1,"op":"eventkit.createCalendar","kind":"events","title":"T","source":"S"}"#)
     refused(#"{"v":1,"op":"eventkit.removeCalendar","kind":"events"}"#)
     refused(#"{"v":1,"op":"eventkit.removeCalendar","kind":"tasks","calendar":"C"}"#)
+  }
+
+  func testUpdateCalendar() throws {
+    XCTAssertEqual(
+      try parse(#"{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"C","title":"Trips"}"#),
+      .updateCalendar(kind: .events, calendar: "C", title: "Trips", color: nil))
+    XCTAssertEqual(
+      try parse(##"{"v":1,"op":"eventkit.updateCalendar","kind":"reminders","calendar":"L","color":"#ff9500"}"##),
+      .updateCalendar(kind: .reminders, calendar: "L", title: nil, color: "#FF9500"))
+    XCTAssertEqual(
+      try parse(
+        ##"{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"C","title":"T","color":"#00AA11"}"##),
+      .updateCalendar(kind: .events, calendar: "C", title: "T", color: "#00AA11"))
+    // Nothing to change, a blank name, or a colour that isn't #RRGGBB.
+    refused(#"{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"C"}"#)
+    refused(#"{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"C","title":"  "}"#)
+    refused(#"{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"C","title":null}"#)
+    refused(#"{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"C","color":"red"}"#)
+    refused(##"{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"C","color":"#+12345"}"##)
+    refused(##"{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"C","color":"#FF95001"}"##)
+    refused(#"{"v":1,"op":"eventkit.updateCalendar","kind":"events","title":"T"}"#)
+    refused(#"{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"C","title":"T","source":"S"}"#)
+  }
+
+  func testColours() {
+    let rgb = rgbOf(hex: "#FF8000")
+    XCTAssertEqual(rgb?.red, 1)
+    XCTAssertEqual(rgb?.blue, 0)
+    XCTAssertNil(rgbOf(hex: "FF8000"))
+    XCTAssertNil(rgbOf(hex: "#GG8000"))
+    XCTAssertNil(rgbOf(hex: "#FF80"))
+    let c = CGColor(srgbRed: 1, green: 128.0 / 255, blue: 0, alpha: 1)
+    XCTAssertEqual(hexOf(c), "#FF8000")
+    XCTAssertNil(hexOf(nil))
   }
 
   func testDayComponents() {

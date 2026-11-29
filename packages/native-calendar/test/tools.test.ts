@@ -137,6 +137,20 @@ class FakeKit implements EventKit {
     this.calendarsOf[kind].push(made)
     return made
   }
+  updated: { kind: string; calendar: string; change: { title?: string; color?: string } }[] = []
+  async updateCalendar(
+    kind: 'events' | 'reminders',
+    calendar: string,
+    change: { readonly title?: string; readonly color?: string },
+  ) {
+    if (this.fail !== null) throw this.fail
+    this.updated.push({ kind, calendar, change: { ...change } })
+    const found = this.calendarsOf[kind].find((c) => c.id === calendar)
+    if (found === undefined) throw new EventKitError('not-found')
+    const changed = { ...found, ...change }
+    this.calendarsOf[kind] = this.calendarsOf[kind].map((c) => (c.id === calendar ? changed : c))
+    return changed
+  }
   async removeCalendar(kind: 'events' | 'reminders', calendar: string) {
     this.removed.push({ kind, calendar })
     const found = this.calendarsOf[kind].find((c) => c.id === calendar)
@@ -182,6 +196,7 @@ describe('listing', () => {
       'update_event',
       'delete_event',
       'create_calendar',
+      'update_calendar',
       'delete_calendar',
     ])
     expect(reminderTools({ writes: false }).map((t) => t.declaration.name)).toEqual(['lists', 'search'])
@@ -201,6 +216,24 @@ describe('calendar', () => {
     const out = calendarOutputs.calendars.parse((result as { output: unknown }).output)
     expect(out.calendars.map((c) => c.id)).toEqual(['home'])
     expect(out.calendars[0]?.writable).toBe(false)
+    // A helper built before colours were given says nothing about one.
+    expect(out.calendars[0]).not.toHaveProperty('color')
+  })
+
+  it('shows each calendar’s colour when the helper gives it', async () => {
+    const { kit, calendar } = setup()
+    kit.calendarsOf.events = kit.calendarsOf.events.map((c) => ({
+      ...c,
+      color: c.id === 'home' ? '#FF9500' : null,
+    }))
+    const out = calendarOutputs.calendars.parse(
+      ((await callCalendarTool(calendar, 'calendars', {})) as { output: unknown }).output,
+    )
+    expect(out.calendars.map((c) => [c.id, c.color])).toEqual([
+      ['home', '#FF9500'],
+      ['work', null],
+      ['holidays', null],
+    ])
   })
 
   it('finds events in a week from today by default, in picked calendars only', async () => {
@@ -557,6 +590,132 @@ describe('full access: whole calendars and lists', () => {
     kit.fail = new EventKitError('unavailable')
     expect(await callReminderTool(full, 'create_list', { title: 'X' })).toMatchObject({
       errorClass: 'unavailable',
+    })
+  })
+})
+
+describe('full access: renaming and recolouring', () => {
+  it('renames or recolours only with full access, and keeps what is in it', async () => {
+    const { kit, calendar } = setup({ writes: true })
+    const events = structuredClone(kit.events_)
+    // Edit everywhere isn't enough: without Full access the tool isn't there.
+    expect(
+      await callCalendarTool(calendar, 'update_calendar', {
+        calendarId: 'home',
+        title: 'House',
+      }),
+    ).toMatchObject({ errorClass: 'not-found' })
+    expect(kit.updated).toEqual([])
+    const full = { ...calendar, full: () => true }
+    const done = await callCalendarTool(full, 'update_calendar', {
+      calendarId: 'home',
+      title: ' House ',
+      color: '#ff9500',
+    })
+    const out = calendarOutputs.update_calendar.parse((done as { output: unknown }).output)
+    expect(out.calendar).toMatchObject({
+      id: 'home',
+      title: 'House',
+      writable: true,
+      color: '#FF9500',
+    })
+    expect(kit.updated).toEqual([
+      {
+        kind: 'events',
+        calendar: 'home',
+        change: { title: 'House', color: '#FF9500' },
+      },
+    ])
+    // Only a colour: the name is left alone.
+    await callCalendarTool(full, 'update_calendar', {
+      calendarId: 'home',
+      color: '#00AA11',
+    })
+    expect(kit.updated[1]?.change).toEqual({ color: '#00AA11' })
+    // Its events are as they were.
+    expect(kit.events_).toEqual(events)
+  })
+
+  it('refuses nothing to change, a blank name, a bad colour, and a calendar it may only read', async () => {
+    const { kit, calendar } = setup({
+      writes: true,
+      readOnly: ['work'],
+      allowance: 1,
+    })
+    const full = { ...calendar, full: () => true }
+    expect(await callCalendarTool(full, 'update_calendar', { calendarId: 'home' })).toMatchObject({
+      errorClass: 'invalid',
+      issue: { path: ['title'], reason: 'missing' },
+    })
+    expect(
+      await callCalendarTool(full, 'update_calendar', {
+        calendarId: 'home',
+        title: '   ',
+      }),
+    ).toMatchObject({ errorClass: 'invalid' })
+    for (const color of ['orange', '#FF95', '#FF95001', 'FF9500', '#GG9500'])
+      expect(
+        await callCalendarTool(full, 'update_calendar', {
+          calendarId: 'home',
+          color,
+        }),
+      ).toMatchObject({
+        errorClass: 'invalid',
+      })
+    expect(
+      await callCalendarTool(full, 'update_calendar', {
+        calendarId: 'work',
+        title: 'Mine',
+      }),
+    ).toMatchObject({ issue: { reason: 'read-access-only' } })
+    expect(
+      await callCalendarTool(full, 'update_calendar', {
+        calendarId: 'nope',
+        title: 'Mine',
+      }),
+    ).toMatchObject({ errorClass: 'not-found' })
+    expect(kit.updated).toEqual([])
+    // A rename is a change: it takes from the hour's allowance.
+    expect(
+      await callCalendarTool(full, 'update_calendar', {
+        calendarId: 'home',
+        title: 'House',
+      }),
+    ).toMatchObject({ status: 'ok' })
+    expect(
+      await callCalendarTool(full, 'update_calendar', {
+        calendarId: 'home',
+        title: 'Again',
+      }),
+    ).toMatchObject({ errorClass: 'rate-limited' })
+  })
+
+  it('renames reminder lists the same way, and says when the account refuses', async () => {
+    const { kit, reminders } = setup({ writes: true })
+    expect(
+      await callReminderTool(reminders, 'update_list', {
+        listId: 'todo',
+        title: 'Chores',
+      }),
+    ).toMatchObject({ errorClass: 'not-found' })
+    const full = { ...reminders, full: () => true }
+    const done = await callReminderTool(full, 'update_list', {
+      listId: 'todo',
+      title: 'Chores',
+    })
+    expect(reminderOutputs.update_list.parse((done as { output: unknown }).output).list).toMatchObject({
+      id: 'todo',
+      title: 'Chores',
+    })
+    expect(kit.updated).toEqual([{ kind: 'reminders', calendar: 'todo', change: { title: 'Chores' } }])
+    kit.fail = new EventKitError('read-only')
+    expect(
+      await callReminderTool(full, 'update_list', {
+        listId: 'todo',
+        color: '#123456',
+      }),
+    ).toMatchObject({
+      issue: { path: ['listId'], reason: 'read-only' },
     })
   })
 })

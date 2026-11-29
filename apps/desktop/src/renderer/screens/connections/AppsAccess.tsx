@@ -46,8 +46,9 @@ const APP_NAMES: Readonly<Record<AccessApp, string>> = {
 const EDIT_MEANS: Readonly<Record<AccessApp, string>> = {
   mail: 'Edit: drafts, moves and marks messages. It never sends.',
   calendar:
-    'Edit: adds, changes and deletes events, invitations included. With Full access, it may delete the calendar too.',
-  reminders: 'Edit: adds, changes and completes reminders. With Full access, it may delete the list too.',
+    'Edit: adds, changes and deletes events, invitations included. With Full access, it may rename, recolour or delete the calendar too.',
+  reminders:
+    'Edit: adds, changes and completes reminders. With Full access, it may rename, recolour or delete the list too.',
 }
 
 const RANK: Readonly<Record<AccessChoice, number>> = { off: 0, read: 1, edit: 2 }
@@ -470,7 +471,7 @@ function FullAccess({
   return (
     <ValetSwitch
       label={`Let it add and remove ${what}`}
-      description={`Full access: it may add ${what}, which only it is given, and delete the ones it may edit, with everything in them. Off unless you need it.`}
+      description={`Full access: it may add ${what}, which only it is given, and rename, recolour or delete the ones it may edit (deleting takes everything in them). Off unless you need it.`}
       on={on}
       changed={changed}
       onChange={onChange}
