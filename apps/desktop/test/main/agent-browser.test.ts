@@ -1082,7 +1082,6 @@ describe('a signed-in session (docs/agent-browser.md#signed-in-sessions)', () =>
     adapterId: 'woolworths',
     siteName: 'Woolworths',
     cookieDomains: ['woolworths.com.au', 'www.woolworths.com.au'],
-    domains: ['woolworths.com.au', 'woolworths.media'],
     until: 1_000 + 30 * 60_000,
   }
   const ASK = { site: 'woolworths', purpose: 'To look at your recent orders' }
@@ -1108,11 +1107,11 @@ describe('a signed-in session (docs/agent-browser.md#signed-in-sessions)', () =>
     expect(created.output).toMatchObject({
       session: null,
       approval: { ref: '7B3F', expiresAt: '2026-11-28T12:00:00.000Z' },
-      problem: expect.stringMatching(/asked the person .* Woolworths signed in, read only \(request 7B3F\)/),
+      problem: expect.stringMatching(/asked the person .* Woolworths signed in as them \(request 7B3F\)/),
     })
   })
 
-  it('opens signed in under the grant: the site’s own domains, its cookies, read only, public network only', async () => {
+  it('opens signed in under the grant: its cookies, otherwise like any session (Nick, 2026-11-29)', async () => {
     const t = signedIn(async () => GRANT)
     const created = await t.call('session_create', { signedIn: { ...ASK, minutes: 30 } })
     expect(created.output).toMatchObject({
@@ -1123,14 +1122,13 @@ describe('a signed-in session (docs/agent-browser.md#signed-in-sessions)', () =>
     const r = t.rules[0] as ScratchRules
     expect(r.signedIn).toEqual({ adapterId: 'woolworths', cookieDomains: GRANT.cookieDomains })
     expect(r.session).toBe(true)
-    // The agent's home-network setting doesn't carry into a signed-in session.
-    expect(t.nets[0]).toEqual({ homeNetwork: false, interface: null })
+    // The agent's own network settings, and any site, as in a signed-out session.
+    expect(t.nets[0]).toEqual({ homeNetwork: true, interface: 'en0' })
     expect(r.mayNavigate(new URL('https://www.woolworths.com.au/shop/myaccount'))).toBe(true)
-    expect(r.mayRequest(new URL('https://cdn0.woolworths.media/x.js'))).toBe(true)
-    expect(r.mayRequest(new URL('https://analytics.example.com/beacon'))).toBe(false)
-    expect(r.mayNavigate(new URL('https://evil.example.com/'))).toBe(false)
+    expect(r.mayRequest(new URL('https://analytics.example.com/beacon'))).toBe(true)
+    expect(r.mayNavigate(new URL('https://other.example.com/'))).toBe(true)
     expect(r.mayNavigate(new URL('http://www.woolworths.com.au/'))).toBe(false)
-    expect(t.notes).toEqual(['Claude opened a browser signed in to Woolworths, read only.'])
+    expect(t.notes).toEqual(['Claude opened a browser signed in to Woolworths.'])
     // Closed at the grant's end, used or not.
     const end = t.timers.find((x) => x.ms === 30 * 60_000)
     expect(end).toBeDefined()
@@ -1138,25 +1136,36 @@ describe('a signed-in session (docs/agent-browser.md#signed-in-sessions)', () =>
     expect(t.opened.closedNow).toBe(true)
   })
 
-  it('refuses every tool that would hand over what the session holds beyond the page', async () => {
+  it('refuses only the tools that would hand over the credentials', async () => {
     const t = signedIn(async () => GRANT)
     await t.call('session_create', { signedIn: ASK })
     for (const [tool, input] of [
       ['evaluate', { function: '() => document.cookie' }],
       ['cookie_list', {}],
       ['storage_list', {}],
-      ['console_messages', {}],
-      ['network_requests', {}],
-      ['network_request', { id: 1 }],
-      ['file_upload', { target: 'e1', files: [{ name: 'a.txt', content: 'YQ==' }] }],
     ] as const) {
       const answered = await t.call(tool, { session: 's00000001', ...input })
-      expect(answered.output['problem'], tool).toMatch(/signed-in session doesn’t do that/)
+      expect(answered.output['problem'], tool).toMatch(
+        /signed-in session doesn’t do that: it would hand you the person’s credentials/,
+      )
     }
     expect(t.opened.calls.map((c) => c.method)).toEqual([])
-    // Reading the page works.
+    // Reading the page, and the network log, work.
     const shown = await t.call('snapshot', { session: 's00000001' })
     expect(shown.output['problem']).toBeNull()
+    const log = await t.call('network_requests', { session: 's00000001' })
+    expect(log.output['problem']).toBeNull()
+  })
+
+  it('says to call again while Valet signs the site in first (feedback #37)', async () => {
+    const t = signedIn(async () => ({ status: 'signing-in', siteName: 'Woolworths', retryAfterMs: 30_000 }))
+    const created = await t.call('session_create', { signedIn: ASK })
+    expect(t.rules).toEqual([])
+    expect(created.output).toMatchObject({
+      session: null,
+      problem:
+        'Valet is signing in to Woolworths first, so no session was opened. Call browser_session_create again in 30 seconds.',
+    })
   })
 
   it('refuses login with signedIn, a purpose too short, and minutes past 120', async () => {

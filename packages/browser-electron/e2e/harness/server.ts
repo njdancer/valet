@@ -163,8 +163,8 @@ function routes(
     }
   }
   // An agent's signed-in session (docs/agent-browser.md#signed-in-sessions): the session's cookie
-  // and a token shown on the page, a sign-out link, a form that posts, a fetch that writes, and a
-  // socket, each of which the session must refuse or hide.
+  // and a token shown on the page, which it must hide, and a sign-out link, a form that posts, a
+  // fetch that writes and a socket, which all go, as in the person's own browser.
   if (host === 'site.test' && path === '/signed') {
     return {
       body: page(

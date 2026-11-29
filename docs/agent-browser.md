@@ -72,32 +72,53 @@ sign-in with tools alone (src/main/core/login-session.ts). It takes four tools:
 ## Signed-in sessions
 
 `browser_session_create` with `signedIn: { site, purpose, minutes }` opens a session signed in to an
-installed site as the person, read only, so an agent can look around the signed-in site (orders,
-lists, account pages) without building anything. Nick chose this shape on 2026-11-28 (feedback
-#35), for cloud agents and agents on the Mac alike, after a red team of the draft browser's signed-in
-mode (thread "Let cloud agents browse Woolworths signed in").
+installed site as the person, so an agent can use the signed-in site (orders, lists, account pages)
+without building anything. Cloud agents and agents on the Mac alike (feedback #35).
 
-- **The person approves first.** The first call asks with a `browser-grant` request (the draft
-  browser's kind, so the phone app shows it as it is; its `draftId` is a `browse-…` grant id, not a
-  draft) and answers `session: null` with `approval: { ref, expiresAt }`. Once approved, calls for
-  that agent and site open sessions until the grant's end (120 minutes at most), when each closes.
+**The boundary (Nick, 2026-11-29):** the session is the person's signed-in browser, unrestricted.
+The one thing it guards is that the agent works in the authenticated session without being handed
+the credentials. It doesn't try to keep the agent from changing things on the site: a read-only
+wall built on HTTP methods and path words (2026-11-28) couldn't be asserted and was dropped.
+
+- **The person approves first.** The first call asks with a `browser-grant` request with
+  `mode: "full"` (its `draftId` is a `browse-…` grant id, not a draft) and answers `session: null`
+  with `approval: { ref, expiresAt }`. The card says the agent can do anything the person could on
+  the site in a browser, isn't given their password or cookies, and can see anything the site
+  shows them. Once approved, calls for that
+  agent and site open sessions until the grant's end (120 minutes at most), when each closes.
   Lockdown ends every grant and closes the sessions.
+- **Signed in first.** With a grant, each `browser_session_create` runs the site's own login check
+  in the tool partition (`ToolHost.ensureSession`, the same check and login a tool's
+  `session.ensure()` runs, under the adapter's lock and pacing) before copying anything. If the
+  site's sign-in had lapsed, Valet logs in again and the call answers "Valet is signing in to … first,
+  call again in N seconds", rather than a session that opens signed out (feedback #37).
 - **The person's cookies, copied one way.** The browser starts with the installed adapter's
   tool-partition cookies for its cookie domains (`ScratchRules.signedIn`), in memory; nothing is
-  copied back. Only the adapter's own registrable domains load: no third-party script or beacon.
-  Public addresses only, whatever the agent's home-network setting.
-- **Read only.** Only GET, HEAD and OPTIONS leave. Also refused, whatever the method: sockets and
-  event streams, and GETs whose path or query reads as signing out or changing something (logout,
-  sign-out, remove, delete, cancel, add-to-cart, …), since signing out would end the person's real
-  session too (`signedInRefuses`, scratch.ts).
-- **Nothing beyond the page.** `browser_evaluate`, `browser_cookie_list`, `browser_storage_list`,
-  `browser_console_messages`, both network tools and `browser_file_upload` are refused, and nothing
-  is downloaded. Everything shown has the session's cookie values replaced with `[cookie]` and
-  JWTs and long token-like runs with `[token]` (`redactTokens`). Payment, bank, password, security
-  and account-settings pages close the session (sensitive-page.ts, which reads camelCase paths and
-  the query too). Screenshots are taken only after the same check.
-- **Not built yet:** ending a grant early from the Mac or phone (today: lockdown, or wait for its
-  time), and a Mac-side list of running grants.
+  copied back. Otherwise it is an ordinary session: any site, any request, forms, sockets,
+  downloads and uploads, under the agent's own network settings. Signing out on the site ends the
+  person's tool session too; the next call or signed-in session signs in again.
+- **No credentials.** `browser_cookie_list` and `browser_storage_list` are refused (they read the
+  cookies and storage tokens out), and so is `browser_evaluate`: a script of the agent's own could
+  read every cookie the page can, and storage tokens, and send them anywhere. `browser_login_steps`
+  is for login sessions only. Everything shown (snapshots, find, URLs, console, network log and
+  bodies, errors) has the session's cookie values replaced with `[cookie]` and JWTs with `[token]`.
+  Cookie values are matched exactly; values that are plain lowercase words or host names under 20
+  characters aren't treated as secrets, since replacing them broke every address on the page.
+- **What it doesn't cover**, so the boundary is stated as it is:
+  - Anything the site itself shows or returns is shown as sent, apart from the session's cookie
+    values and JWTs: an opaque access or refresh token in a page or API answer (a session endpoint,
+    say), an API key on a settings page, or a new key the agent creates there.
+  - Cookie values are matched exactly; one shown decoded or split up gets through.
+  - Screenshots and downloaded files aren't scrubbed.
+  - Script of the agent's own can't run through Valet (no evaluate; https pages only; no
+    `javascript:` or `data:` pages). But if the site itself lets the agent put HTML or script on its
+    own origin (an upload served inline, a custom-HTML feature, stored XSS), that script can read
+    the page's non-HttpOnly cookies and storage tokens and send them to any host.
+  - Ending a grant early from the Mac or phone isn't built yet (today: lockdown, or wait for its
+    time).
+
+A draft's browser grant (docs/browser-grants.md, `mode: "read"`) is unchanged: read only, its own
+domains, and payment and password pages close it.
 
 ## Tools
 

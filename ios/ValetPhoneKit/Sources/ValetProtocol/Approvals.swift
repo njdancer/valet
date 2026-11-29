@@ -363,7 +363,7 @@ public enum ApprovalSubject: Equatable, Sendable {
         draftId: try f.string("draftId", pattern: "[A-Za-z0-9_-]{1,40}"),
         origins: try f.strings("origins", min: 1, max: 10, pattern: Patterns.origin),
         purpose: try f.display("purpose", max: 200),
-        mode: try f.string("mode", pattern: "read"),
+        mode: try f.string("mode", pattern: "read|full"),
         minutes: try f.int("minutes", min: 1, max: 120)
       ))
     case .privateNetwork:

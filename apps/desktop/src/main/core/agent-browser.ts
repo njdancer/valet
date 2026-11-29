@@ -114,7 +114,7 @@ export interface SessionBrowser {
   close(): void
 }
 
-/** An agent's ask to browse an installed site signed in, read only. */
+/** An agent's ask to browse an installed site signed in as the person. */
 export interface SignedInAsk {
   /** The agent, as `origin:clientId`. */
   readonly client: string
@@ -125,15 +125,20 @@ export interface SignedInAsk {
   readonly minutes: number
 }
 
-/** A running grant: what the session may load, and whose cookies it starts with. */
+/** A running grant: whose cookies the session starts with, and until when. */
 export interface SignedInGrant {
   readonly status: 'granted'
   readonly adapterId: string
   readonly siteName: string
   readonly cookieDomains: readonly string[]
-  /** Registrable domains the session may load: the installed adapter's own, which the person approved. */
-  readonly domains: readonly string[]
   readonly until: number
+}
+
+/** The grant holds, but Valet is signing the site in again first (feedback #37): call again later. */
+export interface SignedInSigningIn {
+  readonly status: 'signing-in'
+  readonly siteName: string
+  readonly retryAfterMs: number
 }
 
 export interface SignedInAsked {
@@ -166,7 +171,7 @@ export interface AgentBrowserDeps {
    * this agent and site, or else an ask put to the person. Throws a BrowserRefusal saying why not.
    * Without it, browser_session_create refuses `signedIn`.
    */
-  readonly signedIn?: (ask: SignedInAsk) => Promise<SignedInGrant | SignedInAsked>
+  readonly signedIn?: (ask: SignedInAsk) => Promise<SignedInGrant | SignedInAsked | SignedInSigningIn>
   /**
    * Whether the agent's grant for the site still holds (not ended, revoked or uninstalled),
    * checked on every call to a signed-in session. Without it, only the grant's end is checked.
@@ -273,17 +278,15 @@ export function isBrowsingGrant(draftId: string): boolean {
 }
 
 /**
- * Tools a signed-in session refuses: each would hand the agent what the session holds beyond the
- * page (tokens a script or API answer carries, storage, cookies) or carry something out of it.
+ * Tools a signed-in session refuses. Its one wall (Nick, 2026-11-29) is that the agent works in the
+ * person's signed-in session without being handed the credentials: these would hand them over. The
+ * cookie and storage tools read them out; a script of the agent's own could read every cookie the
+ * page can and storage tokens, and send them anywhere. Everything else is unrestricted.
  */
 const SIGNED_IN_REFUSED: ReadonlySet<string> = new Set([
   'evaluate',
-  'network_requests',
   'cookie_list',
   'storage_list',
-  'console_messages',
-  'network_request',
-  'file_upload',
   'login_steps',
 ])
 
@@ -328,7 +331,7 @@ const inputs = {
         .strict()
         .optional()
         .describe(
-          'Open the session signed in to an installed site as the person, read only, once they approve on their phone or Mac.',
+          'Open the session signed in to an installed site as the person, once they approve on their phone or Mac.',
         ),
     })
     .strict()
@@ -708,12 +711,11 @@ const DECLARATIONS: Record<BrowserToolName, { title: string; description: string
       'browser_login_steps runs sign-in steps and types the person’s login without you seeing it, and ' +
       'browser_snapshot reads the page with field values and secrets left out. Only browser_login_steps, ' +
       'browser_navigate, browser_snapshot and browser_session_close work in one. It lasts 30 minutes at most. ' +
-      'With `signedIn`, it opens signed in to an installed site as the person, read only: the first call asks ' +
-      'the person to approve on their phone or Mac and answers with `approval` (tell them its ref); call again ' +
-      'once they have. Only page loads and reads reach the site (anything that would change something is ' +
-      'refused), only the site’s own domains load, cookie values read [cookie], and payment, bank, password and ' +
-      'security pages close the session. browser_evaluate, the cookie, storage, console and network ' +
-      'tools, file upload and downloads don’t work in one. It closes at the time the person approved.',
+      'With `signedIn`, it opens signed in to an installed site as the person, and otherwise works like any ' +
+      'session: click, type, submit, any site. The first call asks the person to approve on their phone or Mac ' +
+      'and answers with `approval` (tell them its ref); call again once they have. You aren’t given the ' +
+      'credentials: the session’s cookie values and JWTs read [cookie] and [token] in what Valet shows you, and ' +
+      'browser_evaluate and the cookie and storage tools don’t work in one. It closes at the time the person approved.',
   },
   login_steps: {
     title: 'Run sign-in steps',
@@ -903,7 +905,7 @@ export class AgentBrowserService implements NativeTools {
     try {
       if (SIGNED_IN_REFUSED.has(name) && this.sessions.get(id)?.signedIn != null)
         throw new BrowserRefusal(
-          'A signed-in session doesn’t do that: it would hand you what the person’s session holds beyond the page. Read the page with browser_snapshot or browser_find.',
+          'A signed-in session doesn’t do that: it would hand you the person’s credentials (cookies and tokens). Everything else works; read the page with browser_snapshot or browser_find.',
         )
       switch (name) {
         case 'session_create': {
@@ -914,6 +916,15 @@ export class AgentBrowserService implements NativeTools {
             input['login'],
             input['signedIn'] as SignedInInput | undefined,
           )
+          if ('signingIn' in made)
+            return ok({
+              session: null,
+              network: null,
+              signedInUntil: null,
+              problem:
+                `Valet is signing in to ${made.signingIn.siteName} first, so no session was opened. ` +
+                `Call browser_session_create again in ${Math.max(1, Math.ceil(made.signingIn.retryAfterMs / 1000))} seconds.`,
+            })
           if ('asked' in made)
             return ok({
               session: null,
@@ -921,7 +932,7 @@ export class AgentBrowserService implements NativeTools {
               signedInUntil: null,
               approval: { ref: made.asked.ref, expiresAt: made.asked.expiresAt },
               problem:
-                `Valet asked the person to let you browse ${made.asked.siteName} signed in, read only ` +
+                `Valet asked the person to let you browse ${made.asked.siteName} signed in as them ` +
                 `(request ${made.asked.ref}). Tell them, and call browser_session_create again once they approve.`,
             })
           return ok({
@@ -1276,6 +1287,7 @@ export class AgentBrowserService implements NativeTools {
   ): Promise<
     | { readonly id: string; readonly network: AgentNetwork | null; readonly until: number | null }
     | { readonly asked: SignedInAsked }
+    | { readonly signingIn: SignedInSigningIn }
   > {
     const live = [...this.sessions.values()].filter((s) => !s.browser.isClosed())
     if (this.own(client).length >= AGENT_BROWSER_LIMITS.perAgent)
@@ -1310,6 +1322,7 @@ export class AgentBrowserService implements NativeTools {
         minutes: signedIn.minutes,
       })
       if (answer.status === 'asked') return { asked: answer }
+      if (answer.status === 'signing-in') return { signingIn: answer }
       if (answer.until <= this.deps.now())
         throw new BrowserRefusal('That signed-in grant has ended. Ask again with browser_session_create.')
       grant = answer
@@ -1319,19 +1332,12 @@ export class AgentBrowserService implements NativeTools {
     let network: AgentNetwork | null = DEFAULT_NETWORK
     try {
       if (grant !== null) {
-        // Only the installed adapter's own domains, which the person approved: a third-party
-        // script or beacon would otherwise read, or carry off, what the session shows. Public
-        // addresses only, whatever the agent's network settings say.
-        const domains = grant.domains
-        const allowed = (url: URL) => domains.includes(siteDomain(url.hostname.toLowerCase()))
+        // Any site, under the agent's own network settings, as a signed-out session: the cookies
+        // only ever go to their own domains, as in any browser.
+        network = (await this.deps.network?.(client).catch(() => DEFAULT_NETWORK)) ?? DEFAULT_NETWORK
         browser = await this.deps.open(
-          {
-            ...rules,
-            mayNavigate: (url) => url.protocol === 'https:' && allowed(url),
-            mayRequest: allowed,
-            signedIn: { adapterId: grant.adapterId, cookieDomains: [...grant.cookieDomains] },
-          },
-          DEFAULT_NETWORK,
+          { ...rules, signedIn: { adapterId: grant.adapterId, cookieDomains: [...grant.cookieDomains] } },
+          network,
         )
       } else if (typeof site === 'string' && openLogin !== undefined) {
         // A login session reaches only the site's own hosts, so the agent's network settings don't apply.
@@ -1369,7 +1375,7 @@ export class AgentBrowserService implements NativeTools {
           () => browser.close(),
           Math.max(0, grant.until - this.deps.now()),
         )
-      this.deps.notify(`${clientName} opened a browser signed in to ${grant.siteName}, read only.`)
+      this.deps.notify(`${clientName} opened a browser signed in to ${grant.siteName}.`)
     } else this.deps.notify(`${clientName} opened a browser on this Mac.`)
     return { id, network, until: grant?.until ?? null }
   }
