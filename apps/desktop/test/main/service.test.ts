@@ -3410,6 +3410,39 @@ describe('remote access', () => {
     expect(JSON.stringify(again.content)).toContain('Nothing changed')
   })
 
+  it('hides a browser tool held from when it did less until the person turns it on again', async () => {
+    // Feedback #39: click and type were switched on when they counted as reads, then became writes.
+    const s = await setup({
+      sessionBrowser: async () => {
+        throw new Error('no session is opened here')
+      },
+    })
+    await s.service.remote.setHosts([HOST])
+    await s.service.remote.setEnabled(true)
+    const port = Number(new URL(s.service.remote.status().url as string).port)
+    await s.service.remote.setTool(
+      'browser',
+      { name: 'click', title: 'Click', description: 'x', sideEffect: 'read' },
+      true,
+    )
+    const agent = approvedClient(s, ['browser.click'])
+    await s.api.remote.setAskForChanges(agent.id, true)
+    const tools = async () =>
+      (await (await remoteClient(port, agent.token)).listTools()).tools.map((t) => t.name)
+    expect(await tools()).not.toContain('browser_click')
+    // The agent is told only the person can, rather than that there's no such tool.
+    const asked = await (await remoteClient(port, agent.token)).callTool({
+      name: 'valet_request_access',
+      arguments: { adapterId: 'browser', tool: 'click', reason: 'To click in a signed-in session' },
+    })
+    expect(JSON.stringify(asked.content)).toContain('not-allowed')
+    const broker = (s.service as unknown as { approvalBroker: ApprovalBroker }).approvalBroker
+    expect(broker.list().filter((p) => p.request.kind === 'tool-enable')).toEqual([])
+    // The person's switch on the agent's page turns it on again at what it does now, with Touch ID.
+    await s.api.remote.setClientTool(agent.id, 'browser', 'click', true)
+    expect(await tools()).toContain('browser_click')
+  })
+
   it('offers the agents’ browser to cloud agents, audits each call, and closes it on pause', async () => {
     const opened: { closed: boolean }[] = []
     let gave = 0

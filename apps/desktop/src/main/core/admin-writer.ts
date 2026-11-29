@@ -92,7 +92,12 @@ export type ToolAsk =
       /** The tool's title the person approved with the adapter. */
       readonly title: string
     }
-  | { readonly ok: false; readonly reason: 'not-found' | 'already'; readonly title?: string }
+  | {
+      readonly ok: false
+      /** `person-only`: held, but switched on when it did less; only the person turns it on again. */
+      readonly reason: 'not-found' | 'already' | 'person-only'
+      readonly title?: string
+    }
 
 /** An agent's request for Read or Edit on one Mac app item, as the app built it, or why not. */
 export type ItemAsk =
@@ -341,7 +346,7 @@ export class AdminWriterImpl implements AdminWriter {
       if (!built.ok) {
         if (built.reason === 'already')
           return { kind: 'unchanged', current: `you can already use "${built.title ?? ask.tool}"` }
-        return refused('not-found')
+        return refused(built.reason === 'person-only' ? 'not-allowed' : 'not-found')
       }
       return this.ask(
         viewer,
