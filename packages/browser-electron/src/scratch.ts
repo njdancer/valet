@@ -98,11 +98,12 @@ function decoded(text: string): string {
 /**
  * Whether a cookie value could be a secret worth replacing. Plain lowercase words and host names
  * ("cookie", "woolworths.com.au", "accepted") are not: replacing them broke every address and word
- * on the page that held them (feedback #35). Anything with a digit or a capital, or long, is kept.
+ * on the page that held them (feedback #35). Anything with a digit or a capital, or 20 characters
+ * and longer (a letters-only random id), is kept.
  */
 export function secretLike(value: string): boolean {
   if (value.length < 6) return false
-  return !(value.length < 32 && /^[a-z._-]+$/.test(value))
+  return !(value.length < 20 && /^[a-z._-]+$/.test(value))
 }
 
 /** Replaces each value in one pass, longest first, so a placeholder is never replaced again. */

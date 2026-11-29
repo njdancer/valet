@@ -572,7 +572,15 @@ describe('an agent’s signed-in session (docs/agent-browser.md#signed-in-sessio
     expect(browser.scrub('https://www.shop.example.com/cookies-statement')).toBe(
       'https://www.shop.example.com/cookies-statement',
     )
-    // Longest first, in one pass: a value inside another, or inside the placeholder, never shows.
+    // Set mid-session: a plain consent cookie stays readable, a session id doesn't.
+    for (const listener of platform.session('session:s1').cookieListeners) {
+      listener({ name: 'consent', value: 'accepted-all', sameSite: 'lax' })
+      listener({ name: 'tok', value: 'ab+c/d=e.f9', sameSite: 'lax' })
+    }
+    expect(browser.scrub('accepted-all x=ab+c/d=e.f9 y=abXc/d=eyf9')).toBe(
+      'accepted-all x=[cookie] y=abXc/d=eyf9',
+    )
+    // Longest first, in one pass: a value inside another never leaves a piece behind.
     expect(browser.scrub('a=session-value-123456-long b=session-value-123456')).toBe('a=[cookie] b=[cookie]')
   })
 
@@ -582,7 +590,8 @@ describe('an agent’s signed-in session (docs/agent-browser.md#signed-in-sessio
     expect(secretLike('abc12')).toBe(false)
     expect(secretLike('abc123')).toBe(true)
     expect(secretLike('AbCdEfGh')).toBe(true)
-    expect(secretLike('a'.repeat(32))).toBe(true)
+    expect(secretLike('abcdefghijklmnopqrs')).toBe(false)
+    expect(secretLike('abcdefghijklmnopqrst')).toBe(true)
   })
 
   it('refuses sockets, event streams and GETs that sign out or change something, and keeps no downloads', async () => {
