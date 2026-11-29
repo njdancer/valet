@@ -166,6 +166,8 @@ export const CATEGORY_TYPES: Readonly<Record<AuditCategory, readonly AuditEvent[
 }
 
 function adapterOf(event: AuditEvent): string | null {
+  // A message moved by Mail's move tool belongs to Mail, so an adapter filter of "mail" finds it.
+  if (event.type === 'mail-moved') return 'mail'
   return 'adapterId' in event ? event.adapterId : null
 }
 
@@ -175,6 +177,7 @@ function searchText(event: AuditEvent): string {
   if ('tool' in event) parts.push(event.tool)
   if ('host' in event) parts.push(event.host)
   if ('target' in event) parts.push(event.target)
+  if (event.type === 'mail-moved') parts.push('move', event.from, event.to)
   return parts.join(' ').toLowerCase()
 }
 
@@ -419,12 +422,32 @@ export function runTrace(
       blocked,
     },
     steps,
-    input: remembered?.input ?? [{ kind: 'text', text: '(not kept: the app restarted since this call)' }],
+    input: remembered?.input ?? [{ kind: 'text', text: notKept(records, callId) }],
     output: summary.outcome === 'ok' ? (remembered?.output ?? null) : null,
     outputBytes,
     loginStall: remembered?.loginStall ?? null,
     fault: remembered?.fault ?? null,
   }
+}
+
+/**
+ * What stands in for a call's input once the app has restarted: for a Mail move, what the audit
+ * log keeps of it, which messages went where by count (never their subjects or ids, which the
+ * log keeps only for the person's Undo).
+ */
+function notKept(records: readonly AuditRecord[], callId: string): string {
+  const base = '(not kept: the app restarted since this call)'
+  const counts = new Map<string, number>()
+  for (const record of records) {
+    const event = record.event
+    if (event.type !== 'mail-moved' || event.callId !== callId || event.undoOf !== undefined) continue
+    const key = `${event.from} → ${event.to}`
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  if (counts.size === 0) return base
+  const moved = [...counts.values()].reduce((a, b) => a + b, 0)
+  const where = [...counts].map(([key, n]) => `${key}: ${n}`).join('; ')
+  return `${base} The audit log keeps that it moved ${moved} message${moved === 1 ? '' : 's'}: ${where}.`
 }
 
 const BLOCK_REASON_OF: Readonly<
