@@ -713,8 +713,8 @@ const DECLARATIONS: Record<BrowserToolName, { title: string; description: string
       'browser_navigate, browser_snapshot and browser_session_close work in one. It lasts 30 minutes at most. ' +
       'With `signedIn`, it opens signed in to an installed site as the person, and otherwise works like any ' +
       'session: click, type, submit, any site. The first call asks the person to approve on their phone or Mac ' +
-      'and answers with `approval` (tell them its ref); call again once they have. You never get the ' +
-      'credentials: cookie values and JWTs read [cookie] and [token] in everything shown, and ' +
+      'and answers with `approval` (tell them its ref); call again once they have. You aren’t given the ' +
+      'credentials: the session’s cookie values and JWTs read [cookie] and [token] in what Valet shows you, and ' +
       'browser_evaluate and the cookie and storage tools don’t work in one. It closes at the time the person approved.',
   },
   login_steps: {

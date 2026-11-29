@@ -83,7 +83,8 @@ wall built on HTTP methods and path words (2026-11-28) couldn't be asserted and 
 - **The person approves first.** The first call asks with a `browser-grant` request with
   `mode: "full"` (its `draftId` is a `browse-…` grant id, not a draft) and answers `session: null`
   with `approval: { ref, expiresAt }`. The card says the agent can do anything the person could on
-  the site in a browser, and never gets their password or cookies. Once approved, calls for that
+  the site in a browser, isn't given their password or cookies, and can see anything the site
+  shows them. Once approved, calls for that
   agent and site open sessions until the grant's end (120 minutes at most), when each closes.
   Lockdown ends every grant and closes the sessions.
 - **Signed in first.** With a grant, each `browser_session_create` runs the site's own login check
@@ -103,9 +104,18 @@ wall built on HTTP methods and path words (2026-11-28) couldn't be asserted and 
   bodies, errors) has the session's cookie values replaced with `[cookie]` and JWTs with `[token]`.
   Cookie values are matched exactly; values that are plain lowercase words or host names under 20
   characters aren't treated as secrets, since replacing them broke every address on the page.
-- **What it doesn't cover:** a page can show a token in its own text or an API answer in a shape
-  other than a JWT or cookie value; that is shown as the site sent it. Ending a grant early from the
-  Mac or phone isn't built yet (today: lockdown, or wait for its time).
+- **What it doesn't cover**, so the boundary is stated as it is:
+  - Anything the site itself shows or returns is shown as sent, apart from the session's cookie
+    values and JWTs: an opaque access or refresh token in a page or API answer (a session endpoint,
+    say), an API key on a settings page, or a new key the agent creates there.
+  - Cookie values are matched exactly; one shown decoded or split up gets through.
+  - Screenshots and downloaded files aren't scrubbed.
+  - Script of the agent's own can't run through Valet (no evaluate; https pages only; no
+    `javascript:` or `data:` pages). But if the site itself lets the agent put HTML or script on its
+    own origin (an upload served inline, a custom-HTML feature, stored XSS), that script can read
+    the page's non-HttpOnly cookies and storage tokens and send them to any host.
+  - Ending a grant early from the Mac or phone isn't built yet (today: lockdown, or wait for its
+    time).
 
 A draft's browser grant (docs/browser-grants.md, `mode: "read"`) is unchanged: read only, its own
 domains, and payment and password pages close it.

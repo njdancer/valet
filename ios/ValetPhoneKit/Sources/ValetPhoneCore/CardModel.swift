@@ -291,7 +291,7 @@ public enum CardModel {
       title = "Let \(agent.name) use \(site(s.adapterId)) signed in as you"
       faceIDReason = "Let an agent use \(site(s.adapterId)) signed in as you"
       risks.append((.strong, "\(agent.name) can do anything you could on \(site(s.adapterId)) in a browser for \(s.minutes) minutes."))
-      risks.append((.neutral, "It never gets your password or cookies."))
+      risks.append((.neutral, "It isn\u{2019}t given your password or cookies, but it can see anything the site shows you."))
       row("Uses", "your signed-in \(site(s.adapterId)) for \(s.minutes) minutes", .strong)
       row("Starts at", s.origins.first ?? "", .strong)
       details.append(CardDetail(label: "Its reason", value: s.purpose, isClaim: true))

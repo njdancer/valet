@@ -126,7 +126,7 @@ export function agentRequestItem(
               details: [
                 `Its reason: “${s.purpose}”`,
                 `For up to ${s.minutes} minutes. It can do anything you could on the site in a browser, starting at ${s.origins[0]}.`,
-                'It never gets your password or cookies. You can end it any time.',
+                'It isn’t given your password or cookies, but it can see anything the site shows you. You can end it any time.',
               ],
             }
           : {

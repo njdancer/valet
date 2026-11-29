@@ -5303,6 +5303,9 @@ export class AppService {
           callId: `si_${this.newId()}`,
         })
         const site = manifest.name
+        // A lockdown, revoke or uninstall may have landed while the login ran.
+        if (this.lockedDown || !this.browsingGrantHolds(ask.client, ask.adapterId))
+          throw new BrowserRefusal('That signed-in grant has ended. Ask again with browser_session_create.')
         switch (checked.status) {
           case 'ok':
             return {
@@ -5315,6 +5318,12 @@ export class AppService {
           case 'logging-in':
             return { status: 'signing-in', siteName: site, retryAfterMs: checked.retryAfterMs }
           case 'busy':
+            // Another call's login for the site is still running.
+            if (checked.waitingFor === 'login')
+              return { status: 'signing-in', siteName: site, retryAfterMs: checked.retryAfterMs }
+            throw new BrowserRefusal(
+              `${site} is busy, so no session was opened. Try again in ${Math.max(1, Math.ceil(checked.retryAfterMs / 1000))} seconds.`,
+            )
           case 'blocked':
             throw new BrowserRefusal(
               `${site} is busy or limiting requests, so no session was opened. Try again in ${Math.max(1, Math.ceil(checked.retryAfterMs / 1000))} seconds.`,
