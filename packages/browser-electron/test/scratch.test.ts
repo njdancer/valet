@@ -10,6 +10,7 @@ import {
   ScratchBrowser,
   ScratchError,
   type ScratchRules,
+  secretLike,
   signedInRefuses,
 } from '../src/scratch'
 import { type FakeFrame, FakePlatform, type FakeSession, FakeSurface, flush } from './fake-browser'
@@ -547,6 +548,50 @@ describe('an agent’s signed-in session (docs/agent-browser.md#signed-in-sessio
     expect(browser.scrub(`id session-value-123456 and ${jwt}`)).toBe('id [cookie] and [token]')
     const plain = await open(PAGE, { session: true })
     expect(plain.browser.scrub('session-value-123456')).toBe('session-value-123456')
+  })
+
+  it('leaves plain words and host names that happen to be cookie values alone (feedback #35)', async () => {
+    const platform = new FakePlatform()
+    const live = platform.session('persist:tool:shop')
+    live.cookies = [
+      { name: 'sid', value: 'session-value-123456', domain: '.shop.example.com', path: '/', sameSite: 'lax' },
+      { name: 'host', value: 'shop.example.com', domain: '.shop.example.com', path: '/', sameSite: 'lax' },
+      { name: 'consent', value: 'cookie', domain: '.shop.example.com', path: '/', sameSite: 'lax' },
+      {
+        name: 'ab',
+        value: 'session-value-123456-long',
+        domain: '.shop.example.com',
+        path: '/',
+        sameSite: 'lax',
+      },
+    ]
+    const frame = jsdomFrame('<html><body></body></html>', 'https://shop.example.com/account')
+    platform.makeSurface = (partition) => new FakeSurface(partition, [frame as unknown as FakeFrame])
+    const r = rules({ session: true, signedIn: { adapterId: 'shop', cookieDomains: ['shop.example.com'] } })
+    const browser = await ScratchBrowser.open({ platform, partition: 'session:s1', rules: r })
+    expect(browser.scrub('https://www.shop.example.com/cookies-statement')).toBe(
+      'https://www.shop.example.com/cookies-statement',
+    )
+    // Set mid-session: a plain consent cookie stays readable, a session id doesn't.
+    for (const listener of platform.session('session:s1').cookieListeners) {
+      listener({ name: 'consent', value: 'accepted-all', sameSite: 'lax' })
+      listener({ name: 'tok', value: 'ab+c/d=e.f9', sameSite: 'lax' })
+    }
+    expect(browser.scrub('accepted-all x=ab+c/d=e.f9 y=abXc/d=eyf9')).toBe(
+      'accepted-all x=[cookie] y=abXc/d=eyf9',
+    )
+    // Longest first, in one pass: a value inside another never leaves a piece behind.
+    expect(browser.scrub('a=session-value-123456-long b=session-value-123456')).toBe('a=[cookie] b=[cookie]')
+  })
+
+  it('counts only values with a digit or a capital, or long ones, as secrets', () => {
+    expect(secretLike('cookie')).toBe(false)
+    expect(secretLike('woolworths.com.au')).toBe(false)
+    expect(secretLike('abc12')).toBe(false)
+    expect(secretLike('abc123')).toBe(true)
+    expect(secretLike('AbCdEfGh')).toBe(true)
+    expect(secretLike('abcdefghijklmnopqrs')).toBe(false)
+    expect(secretLike('abcdefghijklmnopqrst')).toBe(true)
   })
 
   it('refuses sockets, event streams and GETs that sign out or change something, and keeps no downloads', async () => {

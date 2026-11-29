@@ -96,6 +96,26 @@ function decoded(text: string): string {
 }
 
 /**
+ * Whether a cookie value could be a secret worth replacing. Plain lowercase words and host names
+ * ("cookie", "woolworths.com.au", "accepted") are not: replacing them broke every address and word
+ * on the page that held them (feedback #35). Anything with a digit or a capital, or 20 characters
+ * and longer (a letters-only random id), is kept.
+ */
+export function secretLike(value: string): boolean {
+  if (value.length < 6) return false
+  return !(value.length < 20 && /^[a-z._-]+$/.test(value))
+}
+
+/** Replaces each value in one pass, longest first, so a placeholder is never replaced again. */
+function replaceAll(text: string, values: ReadonlySet<string>, placeholder: string): string {
+  const present = [...values].filter((value) => text.includes(value))
+  if (present.length === 0) return text
+  present.sort((a, b) => b.length - a.length)
+  const pattern = new RegExp(present.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
+  return text.replace(pattern, placeholder)
+}
+
+/**
  * What a signed-in browser shows with bearer-like values taken out: JWTs, and long unbroken runs
  * of letters, digits and token punctuation, which page text and links rarely hold but tokens,
  * signed URLs and session ids do. A best guess on top of the cookie values replaced exactly.
@@ -353,7 +373,7 @@ export class ScratchBrowser {
     if (options.rules.session === true && options.rules.signedIn === undefined)
       session.acceptDownloads(SCRATCH_LIMITS.downloadBytes, (event) => self?.downloaded(event))
     session.onCookieChanged((cookie) => {
-      if (cookie.value.length >= 6) self?.cookieValues.add(cookie.value)
+      if (secretLike(cookie.value)) self?.cookieValues.add(cookie.value)
     })
     // Seeded before the first request, and never copied back.
     const seeded: string[] = []
@@ -362,7 +382,7 @@ export class ScratchBrowser {
       try {
         const live = platform.session(partitionName('tool', grant.adapterId))
         for (const cookie of cookiesForDomains(await live.getCookies(), grant.cookieDomains)) {
-          if (cookie.value.length >= 6) seeded.push(cookie.value)
+          if (secretLike(cookie.value)) seeded.push(cookie.value)
           await session.setCookie(cookieSetDetails(cookie))
         }
       } catch {
@@ -1223,8 +1243,7 @@ export class ScratchBrowser {
     const signedIn = this.options.rules.signedIn !== undefined
     // A signed-out session's cookies were set in it and are nothing of the person's.
     if (this.options.rules.session === true && !signedIn) return text
-    let out = text
-    for (const value of this.cookieValues) if (out.includes(value)) out = out.replaceAll(value, '[cookie]')
+    const out = replaceAll(text, this.cookieValues, '[cookie]')
     return signedIn ? redactTokens(out) : out
   }
 
