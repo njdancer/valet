@@ -234,7 +234,7 @@ public enum CardModel {
       if !edits.isEmpty || s.tools.contains(where: { $0.sideEffect != "read" }) {
         risks.append((.caution, "\(who) could change things, not just read them."))
       }
-      if !s.full.isEmpty { risks.append((.caution, "\(who) could add and remove whole calendars or lists.")) }
+      if !s.full.isEmpty { risks.append((.caution, "\(who) could add, rename and remove whole calendars or lists.")) }
       for item in s.items {
         row(item.level == "edit" ? "Edit" : "Read", "\(appName(item.app)) › \(isolate(item.label))", item.level == "edit" ? .caution : .neutral)
       }

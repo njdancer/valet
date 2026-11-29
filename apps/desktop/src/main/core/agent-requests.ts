@@ -27,11 +27,11 @@ const ACCESS_LEVEL_WORDS = {
   mail: { read: 'search and read it', edit: 'read it, draft, move and mark (never send)' },
   calendar: {
     read: 'see its events',
-    edit: 'see, add, change and delete its events (and, with Full access, delete the calendar itself)',
+    edit: 'see, add, change and delete its events (and, with Full access, rename, recolour or delete the calendar itself)',
   },
   reminders: {
     read: 'see its reminders',
-    edit: 'see, add, change and complete its reminders (and, with Full access, delete the list itself)',
+    edit: 'see, add, change and complete its reminders (and, with Full access, rename, recolour or delete the list itself)',
   },
 } as const
 /** What a tool's side effect means, as a tool line's clause. */
@@ -201,7 +201,7 @@ export function agentRequestItem(
           ),
           ...s.full.map(
             (app) =>
-              `${ACCESS_APP_NAMES[app]}: Full access, to add ${app === 'calendar' ? 'calendars' : 'lists'} and delete any it may edit, with everything in them.`,
+              `${ACCESS_APP_NAMES[app]}: Full access, to add ${app === 'calendar' ? 'calendars' : 'lists'}, and rename, recolour or delete any it may edit (deleting takes everything in them).`,
           ),
           ...s.tools.map((t) => `The tool “${t.label}”, which ${TOOL_EFFECT_WORDS[t.sideEffect]}.`),
           ...(s.capabilities.includes('ask-for-changes')

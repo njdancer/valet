@@ -4127,6 +4127,13 @@ describe('remote access', () => {
         calendars.push(made)
         return made
       },
+      updateCalendar: async (_kind, id, change) => {
+        const found = calendars.find((c) => c.id === id)
+        if (found === undefined) throw new Error('gone')
+        const changed = { ...found, ...change }
+        calendars.splice(calendars.indexOf(found), 1, changed)
+        return changed
+      },
       removeCalendar: async (_kind, id) => {
         removed.push(id)
         const found = calendars.find((c) => c.id === id)
@@ -4167,7 +4174,13 @@ describe('remote access', () => {
     expect(s.presence.prompts.length).toBe(prompts + 1)
     expect(await calendarApp()).toMatchObject({ full: true })
     const listed = await names()
-    expect(listed).toEqual(expect.arrayContaining(['calendar_create_calendar', 'calendar_delete_calendar']))
+    expect(listed).toEqual(
+      expect.arrayContaining([
+        'calendar_create_calendar',
+        'calendar_update_calendar',
+        'calendar_delete_calendar',
+      ]),
+    )
     expect(listed).not.toContain('calendar_create_event')
     expect(await names(other.token)).not.toContain('calendar_create_calendar')
 
@@ -4181,8 +4194,23 @@ describe('remote access', () => {
     )
     // The call that added it went through; its next session lists adding events too.
     expect(await names()).toContain('calendar_create_event')
-    // It deletes only one it may edit.
+    // It renames only one it may edit, and the events stay where they are.
     const again = await remoteClient(port, agent.token)
+    const notIts = await again.callTool({
+      name: 'calendar_update_calendar',
+      arguments: { calendarId: 'C1', title: 'Mine now' },
+    })
+    expect(notIts.isError).toBe(true)
+    const renamed = await again.callTool({
+      name: 'calendar_update_calendar',
+      arguments: { calendarId: 'C2', title: 'Holidays', color: '#ff9500' },
+    })
+    expect(renamed.isError).not.toBe(true)
+    expect(calendars.map((c) => [c.id, c.title, c.color])).toEqual([
+      ['C1', 'Home', undefined],
+      ['C2', 'Holidays', '#FF9500'],
+    ])
+    // It deletes only one it may edit.
     const refused = await again.callTool({
       name: 'calendar_delete_calendar',
       arguments: { calendarId: 'C1' },
@@ -4198,6 +4226,7 @@ describe('remote access', () => {
     expect(s.presence.prompts.length).toBe(before)
     expect(await calendarApp()).toMatchObject({ full: false })
     expect(await names()).not.toContain('calendar_create_calendar')
+    expect(await names()).not.toContain('calendar_update_calendar')
   })
 
   it('saves an app’s own See Valet, All agents’ activity and Ask for changes with its access, without Touch ID', async () => {

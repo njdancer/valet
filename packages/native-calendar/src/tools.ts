@@ -157,6 +157,7 @@ const calendarShape = z.object({
   title: z.string(),
   account: z.string().nullable(),
   writable: z.boolean().describe('Whether you may add to it and change it now.'),
+  color: z.string().nullable().optional().describe('Its colour, as #RRGGBB; null when macOS gives none.'),
 })
 
 const id = z.string().min(1).max(400)
@@ -168,6 +169,10 @@ const calendarTitle = z
   .max(200)
   .refine((t) => t.trim() !== '', 'a name')
 const notes = z.string().max(10_000)
+const color = z
+  .string()
+  .regex(/^#[0-9A-Fa-f]{6}$/, 'a colour as #RRGGBB')
+  .describe('A colour as #RRGGBB, such as #FF9500.')
 const url = z
   .string()
   .max(2_000)
@@ -224,6 +229,13 @@ export const calendarInputs = {
     })
     .strict(),
   create_calendar: z.object({ title: calendarTitle.describe('The new calendar’s name.') }).strict(),
+  update_calendar: z
+    .object({
+      calendarId: id.describe('A calendar you may change, from calendar_calendars.'),
+      title: calendarTitle.optional().describe('Its new name.'),
+      color: color.optional(),
+    })
+    .strict(),
   delete_calendar: z
     .object({ calendarId: id.describe('A calendar you may change, from calendar_calendars.') })
     .strict(),
@@ -236,6 +248,7 @@ export const calendarOutputs = {
   update_event: z.object({ event, note: z.string() }),
   delete_event: z.object({ deleted: event, note: z.string() }),
   create_calendar: z.object({ calendar: calendarShape, note: z.string() }),
+  update_calendar: z.object({ calendar: calendarShape, note: z.string() }),
   delete_calendar: z.object({ deleted: calendarShape, note: z.string() }),
 } as const
 
@@ -293,6 +306,15 @@ const CALENDAR_DECLARATIONS: Readonly<Record<CalendarToolName, Omit<ToolDeclarat
     destructive: false,
     idempotent: false,
   },
+  update_calendar: {
+    title: 'Rename or recolour a calendar',
+    description:
+      'Change the name or colour of one of the calendars you may change. Its events stay as they are. ' +
+      'Only while the person lets you add and remove calendars.',
+    sideEffect: 'write',
+    destructive: false,
+    idempotent: true,
+  },
   delete_calendar: {
     title: 'Delete a calendar',
     description:
@@ -309,13 +331,14 @@ const CALENDAR_WRITES: readonly CalendarToolName[] = [
   'update_event',
   'delete_event',
   'create_calendar',
+  'update_calendar',
   'delete_calendar',
 ]
 
-/** Each app's tools that add and remove whole calendars or lists: held only with Full access. */
+/** Each app's tools that add, rename and remove whole calendars or lists: held only with Full access. */
 export const FULL_ACCESS_TOOLS: Readonly<Record<'calendar' | 'reminders', readonly string[]>> = {
-  calendar: ['create_calendar', 'delete_calendar'],
-  reminders: ['create_list', 'delete_list'],
+  calendar: ['create_calendar', 'update_calendar', 'delete_calendar'],
+  reminders: ['create_list', 'update_list', 'delete_list'],
 }
 
 export function calendarTools(options: { readonly writes: boolean }): readonly EventKitToolDef[] {
@@ -377,6 +400,13 @@ export const reminderInputs = {
     })
     .strict(),
   create_list: z.object({ title: calendarTitle.describe('The new list’s name.') }).strict(),
+  update_list: z
+    .object({
+      listId: id.describe('A list you may change, from reminders_lists.'),
+      title: calendarTitle.optional().describe('Its new name.'),
+      color: color.optional(),
+    })
+    .strict(),
   delete_list: z.object({ listId: id.describe('A list you may change, from reminders_lists.') }).strict(),
 } as const
 
@@ -387,6 +417,7 @@ export const reminderOutputs = {
   update: z.object({ reminder, note: z.string() }),
   delete: z.object({ deleted: reminder, note: z.string() }),
   create_list: z.object({ list: calendarShape, note: z.string() }),
+  update_list: z.object({ list: calendarShape, note: z.string() }),
   delete_list: z.object({ deleted: calendarShape, note: z.string() }),
 } as const
 
@@ -438,6 +469,15 @@ const REMINDER_DECLARATIONS: Readonly<Record<ReminderToolName, Omit<ToolDeclarat
     destructive: false,
     idempotent: false,
   },
+  update_list: {
+    title: 'Rename or recolour a reminder list',
+    description:
+      'Change the name or colour of one of the lists you may change. Its reminders stay as they are. ' +
+      'Only while the person lets you add and remove lists.',
+    sideEffect: 'write',
+    destructive: false,
+    idempotent: true,
+  },
   delete_list: {
     title: 'Delete a reminder list',
     description:
@@ -454,6 +494,7 @@ const REMINDER_WRITES: readonly ReminderToolName[] = [
   'update',
   'delete',
   'create_list',
+  'update_list',
   'delete_list',
 ]
 
@@ -580,6 +621,7 @@ async function visibleCalendars(deps: EventKitToolDeps, kind: 'events' | 'remind
       title: c.title,
       account: c.account,
       writable: deps.editable().has(c.id) && c.writable && !c.subscribed,
+      ...(c.color === undefined ? {} : { color: c.color }),
     }))
 }
 
@@ -624,6 +666,39 @@ async function addCalendar(
       note: given
         ? note
         : `It was added, but Valet couldn’t save your access to it. Don’t add it again: ask the person to give you Edit on it.`,
+    },
+  }
+}
+
+/** Full access: renames or recolours a calendar or list this agent may change. */
+async function changeCalendar(
+  deps: EventKitToolDeps,
+  kind: 'events' | 'reminders',
+  calendarId: string,
+  idKey: string,
+  change: { readonly title?: string | undefined; readonly color?: string | undefined },
+  key: 'calendar' | 'list',
+  note: string,
+): Promise<EventKitToolResult> {
+  // Nothing to change: say so before it counts as a change.
+  if (change.title === undefined && change.color === undefined) return refuse('title', 'missing')
+  const refused = mayChange(deps, calendarId, idKey)
+  if (refused !== null) return refused
+  const changed = await deps.kit.updateCalendar(kind, calendarId, {
+    ...(change.title === undefined ? {} : { title: change.title.trim() }),
+    ...(change.color === undefined ? {} : { color: change.color.toUpperCase() }),
+  })
+  return {
+    status: 'ok',
+    output: {
+      [key]: {
+        id: changed.id,
+        title: changed.title,
+        account: changed.account,
+        writable: deps.editable().has(changed.id) && changed.writable && !changed.subscribed,
+        color: changed.color ?? null,
+      },
+      note,
     },
   }
 }
@@ -794,6 +869,18 @@ export async function callCalendarTool(
           'Added. You may add events to it; nobody else sees it.',
         )
       }
+      case 'update_calendar': {
+        const q = calendarInputs.update_calendar.parse(input)
+        return await changeCalendar(
+          deps,
+          'events',
+          q.calendarId,
+          'calendarId',
+          q,
+          'calendar',
+          'Changed. Its events are as they were.',
+        )
+      }
       case 'delete_calendar': {
         const q = calendarInputs.delete_calendar.parse(input)
         return await removeCalendar(deps, 'events', q.calendarId, 'calendarId', 'Deleted, with its events.')
@@ -916,6 +1003,18 @@ export async function callReminderTool(
           q.title,
           'list',
           'Added. You may add reminders to it; nobody else sees it.',
+        )
+      }
+      case 'update_list': {
+        const q = reminderInputs.update_list.parse(input)
+        return await changeCalendar(
+          deps,
+          'reminders',
+          q.listId,
+          'listId',
+          q,
+          'list',
+          'Changed. Its reminders are as they were.',
         )
       }
       case 'delete_list': {

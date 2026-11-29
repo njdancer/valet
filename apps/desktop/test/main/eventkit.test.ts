@@ -90,6 +90,9 @@ function fakeKit(access: { value: EventKitAccess }) {
       writable: true,
       subscribed: false,
     }),
+    updateCalendar: async () => {
+      throw new Error('not here')
+    },
     removeCalendar: async () => {
       throw new Error('not here')
     },
@@ -202,6 +205,7 @@ describe('EventKitService', () => {
       'reminders.update',
       'reminders.delete',
       'reminders.create_list',
+      'reminders.update_list',
       'reminders.delete_list',
     ])
     expect(s.changed()).toBe(1)
@@ -311,6 +315,7 @@ describe('EventKitService', () => {
       'update_event',
       'delete_event',
       'create_calendar',
+      'update_calendar',
       'delete_calendar',
     ])
   })

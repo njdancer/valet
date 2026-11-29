@@ -32,6 +32,8 @@ export interface CalendarInfo {
   readonly writable: boolean
   /** A subscribed or birthdays calendar: nobody can add to it. */
   readonly subscribed: boolean
+  /** Its colour as #RRGGBB, or null; absent from a helper built before it was given. */
+  readonly color?: string | null
 }
 
 export interface Participant {
@@ -142,6 +144,12 @@ export interface EventKit {
   removeReminder(request: { readonly calendar: string; readonly id: string }): Promise<ReminderInfo>
   /** Adds a calendar (events) or list (reminders) in the account new ones go to; answers it. */
   createCalendar(kind: EventKitKind, title: string): Promise<CalendarInfo>
+  /** Renames or recolours a calendar or list (#RRGGBB); answers it as it is now. */
+  updateCalendar(
+    kind: EventKitKind,
+    calendar: string,
+    change: { readonly title?: string; readonly color?: string },
+  ): Promise<CalendarInfo>
   /** Deletes a calendar or list, with everything in it; answers what it was. */
   removeCalendar(kind: EventKitKind, calendar: string): Promise<CalendarInfo>
 }
@@ -278,6 +286,16 @@ export class HelperEventKit implements EventKit {
     )
       throw new EventKitError('unavailable')
     return made as unknown as CalendarInfo
+  }
+
+  async updateCalendar(
+    kind: EventKitKind,
+    calendar: string,
+    change: { readonly title?: string; readonly color?: string },
+  ): Promise<CalendarInfo> {
+    const answer = await this.#ask({ op: 'eventkit.updateCalendar', kind, calendar, ...change })
+    if (!isObject(answer['calendar'])) throw new EventKitError('unavailable')
+    return answer['calendar'] as unknown as CalendarInfo
   }
 
   async removeCalendar(kind: EventKitKind, calendar: string): Promise<CalendarInfo> {

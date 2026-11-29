@@ -17,11 +17,13 @@
 // - eventkit.removeEvent   deletes an event (one occurrence of a recurring one)
 // - eventkit.removeReminder  deletes a reminder
 // - eventkit.createCalendar  adds a calendar (events) or list (reminders) in the default account
+// - eventkit.updateCalendar  renames or recolours a calendar or list; what is in it stays
 // - eventkit.removeCalendar  deletes a calendar or list, with everything in it
 //
 // No request adds attendees. Changing or deleting an event other people are on may send them an
 // update, as it would from the Calendar app (Nick, 2026-11-24: allowed, audited).
 
+import CoreGraphics
 import EventKit
 import Foundation
 
@@ -82,6 +84,8 @@ public enum EventKitRequest: Equatable {
   case removeReminder(calendar: String, id: String)
   /// A new calendar or list, in the account new events (or reminders) go to.
   case createCalendar(kind: EventKitKind, title: String)
+  /// A new name, a new colour (#RRGGBB, upper case), or both.
+  case updateCalendar(kind: EventKitKind, calendar: String, title: String?, color: String?)
   case removeCalendar(kind: EventKitKind, calendar: String)
 }
 
@@ -289,6 +293,24 @@ public func parseEventKitRequest(_ data: Data) throws -> EventKitRequest {
       !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw EventKitFailure.invalid }
     return .createCalendar(kind: k, title: title)
+  case "eventkit.updateCalendar":
+    try only(["kind", "calendar", "title", "color"], required: ["kind", "calendar"])
+    let k = try kind(object)
+    guard let calendar = text(object["calendar"], max: 200), !calendar.isEmpty else { throw EventKitFailure.invalid }
+    var title: String?
+    if object["title"] != nil {
+      guard let t = text(object["title"], max: 200), !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { throw EventKitFailure.invalid }
+      title = t
+    }
+    var color: String?
+    if object["color"] != nil {
+      guard let c = object["color"] as? String, rgbOf(hex: c) != nil else { throw EventKitFailure.invalid }
+      color = c.uppercased()
+    }
+    // Nothing to change is a malformed request, not a save of nothing.
+    guard title != nil || color != nil else { throw EventKitFailure.invalid }
+    return .updateCalendar(kind: k, calendar: calendar, title: title, color: color)
   case "eventkit.removeCalendar":
     try only(["kind", "calendar"], required: ["kind", "calendar"])
     let k = try kind(object)
@@ -413,6 +435,27 @@ private func clip(_ value: String?) -> Any {
   return value.count > maxTextChars ? String(value.prefix(maxTextChars)) : value
 }
 
+/// `#RRGGBB` as red, green and blue from 0 to 1; nil for anything else.
+func rgbOf(hex: String) -> (red: CGFloat, green: CGFloat, blue: CGFloat)? {
+  let digits = hex.dropFirst()
+  guard hex.first == "#", digits.count == 6, digits.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+    let n = UInt32(digits, radix: 16)
+  else { return nil }
+  return (
+    CGFloat((n >> 16) & 0xFF) / 255, CGFloat((n >> 8) & 0xFF) / 255, CGFloat(n & 0xFF) / 255
+  )
+}
+
+/// A colour as `#RRGGBB` in sRGB; nil when it has none or can't be given in sRGB.
+func hexOf(_ color: CGColor?) -> String? {
+  guard let color, let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+    let converted = color.converted(to: srgb, intent: .defaultIntent, options: nil),
+    let parts = converted.components, parts.count >= 3
+  else { return nil }
+  func byte(_ v: CGFloat) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+  return String(format: "#%02X%02X%02X", byte(parts[0]), byte(parts[1]), byte(parts[2]))
+}
+
 private func calendarJSON(_ calendar: EKCalendar) -> [String: Any] {
   [
     "id": calendar.calendarIdentifier,
@@ -420,6 +463,7 @@ private func calendarJSON(_ calendar: EKCalendar) -> [String: Any] {
     "account": orNull(calendar.source?.title),
     "writable": calendar.allowsContentModifications,
     "subscribed": calendar.type == .subscription || calendar.type == .birthday,
+    "color": orNull(hexOf(calendar.cgColor)),
   ]
 }
 
@@ -753,6 +797,26 @@ public func answerEventKit(_ request: EventKitRequest) -> [String: Any] {
       do {
         try store.saveCalendar(calendar, commit: true)
       } catch {
+        throw EventKitFailure.readOnly
+      }
+      return ["calendar": calendarJSON(calendar)]
+    case .updateCalendar(let kind, let calendarId, let title, let color):
+      guard hasFullAccess(kind) else { throw EventKitFailure.denied }
+      let store = try liveStore()
+      guard let calendar = calendars([calendarId], kind, store).first else { throw EventKitFailure.notFound }
+      // A subscribed, birthdays or otherwise fixed calendar can't be changed from here.
+      guard calendar.allowsContentModifications, !calendar.isImmutable, calendar.type != .subscription,
+        calendar.type != .birthday
+      else { throw EventKitFailure.readOnly }
+      if let title { calendar.title = title }
+      if let color, let rgb = rgbOf(hex: color) {
+        calendar.cgColor = CGColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+      }
+      do {
+        try store.saveCalendar(calendar, commit: true)
+      } catch {
+        // The account refused it: put the store back as it was, so nothing unsaved is read later.
+        store.reset()
         throw EventKitFailure.readOnly
       }
       return ["calendar": calendarJSON(calendar)]

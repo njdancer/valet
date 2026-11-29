@@ -19,12 +19,13 @@ Calendar (adapter id `calendar`):
 
 | Tool                       | What it does                                                                                    |
 | -------------------------- | ----------------------------------------------------------------------------------------------- |
-| `calendar_calendars`       | The picked calendars, with ids and whether agents may add to them.                              |
+| `calendar_calendars`       | The picked calendars, with ids, colours and whether agents may add to them.                     |
 | `calendar_events`          | Events between two days or times (a week from today by default, at most 366 days), by words.    |
 | `calendar_create_event`    | Only when writes are on. A timed or all-day event in a picked, writable calendar. No attendees. |
 | `calendar_update_event`    | Only when writes are on. Title, times, location, notes or link; one occurrence of a recurring.  |
 | `calendar_delete_event`    | Only when writes are on. Deletes an event, or one occurrence of a recurring one.                |
 | `calendar_create_calendar` | Full access only. A calendar in the account new events go to; the agent gets Edit on it.        |
+| `calendar_update_calendar` | Full access only. Renames or recolours (`#RRGGBB`) a calendar the agent may edit; events stay.  |
 | `calendar_delete_calendar` | Full access only. Deletes a calendar the agent may edit, with its events.                       |
 
 Reminders (adapter id `reminders`):
@@ -37,6 +38,7 @@ Reminders (adapter id `reminders`):
 | `reminders_update`      | Only when writes are on. Title, notes, due date, priority, link, or done / not done.    |
 | `reminders_delete`      | Only when writes are on. Deletes a reminder.                                            |
 | `reminders_create_list` | Full access only. A list in the account new reminders go to; the agent gets Edit on it. |
+| `reminders_update_list` | Full access only. Renames or recolours (`#RRGGBB`) a list the agent may edit.           |
 | `reminders_delete_list` | Full access only. Deletes a list the agent may edit, with its reminders.                |
 
 What agents can and can't do:

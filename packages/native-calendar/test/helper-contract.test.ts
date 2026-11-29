@@ -71,6 +71,9 @@ describe.skipIf(HELPER === undefined || HELPER === '')(
         // Nor adds or removes a calendar.
         await expect(kit.createCalendar('events', 'Contract')).rejects.toEqual(new EventKitError('denied'))
         await expect(kit.removeCalendar('events', 'X')).rejects.toEqual(new EventKitError('denied'))
+        await expect(kit.updateCalendar('events', 'X', { title: 'Contract' })).rejects.toEqual(
+          new EventKitError('denied'),
+        )
       }
     })
 
@@ -83,6 +86,8 @@ describe.skipIf(HELPER === undefined || HELPER === '')(
         '{"v":1,"op":"eventkit.saveEvent","calendar":"X","id":"E","attendees":["a@b.c"]}',
         '{"v":1,"op":"eventkit.createCalendar","kind":"events","title":""}',
         '{"v":1,"op":"eventkit.removeCalendar","kind":"events"}',
+        '{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"X"}',
+        '{"v":1,"op":"eventkit.updateCalendar","kind":"events","calendar":"X","color":"blue"}',
       ])
         expect(JSON.parse(await raw(socketPath, line))).toEqual({ error: 'invalid' })
     })
