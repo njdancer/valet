@@ -81,7 +81,10 @@ describe('requestCard', () => {
       },
     } as ApprovalRequest)
     expect(card.lines.find((l) => l.label === 'Input')?.text).toHaveLength(200)
-    const long = requestCard({ ...grant, subject: { ...grant.subject, purpose: 'y'.repeat(200) } } as ApprovalRequest)
+    const long = requestCard({
+      ...grant,
+      subject: { ...grant.subject, purpose: 'y'.repeat(200) },
+    } as ApprovalRequest)
     expect(long.lines.every((l) => l.text.length <= 300)).toBe(true)
   })
 })
