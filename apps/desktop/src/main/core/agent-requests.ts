@@ -120,12 +120,23 @@ export function agentRequestItem(
         ...base,
         requestKind: 'browser-grant',
         adapterId: s.adapterId,
-        title: `Let the agent browse ${nameOf(s.adapterId)} signed in, read only`,
-        details: [
-          `Its reason: “${s.purpose}”`,
-          `For up to ${s.minutes} minutes, on ${s.origins.join(', ')}. Only page loads and reads reach the site.`,
-          'It never sees your password or session. Payment, password and security pages close on sight. You can end it any time.',
-        ],
+        ...(s.mode === 'full'
+          ? {
+              title: `Let the agent use ${nameOf(s.adapterId)} signed in as you`,
+              details: [
+                `Its reason: “${s.purpose}”`,
+                `For up to ${s.minutes} minutes. It can do anything you could on the site in a browser, starting at ${s.origins[0]}.`,
+                'It never gets your password or cookies. You can end it any time.',
+              ],
+            }
+          : {
+              title: `Let the agent browse ${nameOf(s.adapterId)} signed in, read only`,
+              details: [
+                `Its reason: “${s.purpose}”`,
+                `For up to ${s.minutes} minutes, on ${s.origins.join(', ')}. Only page loads and reads reach the site.`,
+                'It never sees your password or session. Payment, password and security pages close on sight. You can end it any time.',
+              ],
+            }),
         choices: null,
       }
     }

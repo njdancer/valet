@@ -250,6 +250,19 @@ function requests(macId: string): ApprovalRequest[] {
       },
     },
     {
+      ...base('6E14', '2026-11-12T09:11:30.000Z'),
+      kind: 'browser-grant',
+      tier: 'approve',
+      subject: {
+        adapterId: 'woolworths',
+        draftId: 'browse-0a1b2c3d4e',
+        origins: ['https://www.woolworths.com.au'],
+        purpose: 'To read your past shops',
+        mode: 'full',
+        minutes: 20,
+      },
+    },
+    {
       ...base('8F20', '2026-11-12T08:42:00.000Z'),
       kind: 'irreversible-call',
       tier: 'approve-each-use',

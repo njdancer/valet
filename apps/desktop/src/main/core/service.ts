@@ -184,6 +184,7 @@ import {
   type SignedInAsk,
   type SignedInAsked,
   type SignedInGrant,
+  type SignedInSigningIn,
   sessionPacer,
 } from './agent-browser'
 import {
@@ -5272,11 +5273,14 @@ export class AppService {
 
   /**
    * An agent's signed-in browser session (docs/agent-browser.md#signed-in-sessions): its running
-   * grant for the site, or else a browser-grant request put to the person, read only, for the
-   * minutes asked. Cloud agents too: the session's walls (scratch.ts, signedIn) are what a red
-   * team asked for before letting them in.
+   * grant for the site, or else a browser-grant request put to the person for the minutes asked.
+   * Cloud agents too. The session is the person's signed-in browser, unrestricted; the agent is
+   * never handed the credentials (Nick, 2026-11-29). With a grant, the site's sign-in is checked
+   * first, and renewed if it lapsed, so the session never starts signed out (feedback #37).
    */
-  private async signedInBrowsing(ask: SignedInAsk): Promise<SignedInGrant | SignedInAsked> {
+  private async signedInBrowsing(
+    ask: SignedInAsk,
+  ): Promise<SignedInGrant | SignedInAsked | SignedInSigningIn> {
     if (this.lockedDown) throw new BrowserRefusal('Valet is locked down.')
     const adapter = this.adapter(ask.adapterId)
     if (adapter === null)
@@ -5290,15 +5294,43 @@ export class AppService {
         this.browsingGrants.delete(id)
         continue
       }
-      if (grant.client === ask.client && grant.adapterId === ask.adapterId && grant.until !== null)
-        return {
-          status: 'granted',
+      if (grant.client === ask.client && grant.adapterId === ask.adapterId && grant.until !== null) {
+        const until = grant.until
+        const checked = await this.runtime().ensureSession({
           adapterId: ask.adapterId,
-          siteName: manifest.name,
-          cookieDomains: manifest.session.cookieDomains,
-          domains: draftDomains(manifest),
-          until: grant.until,
+          client: ask.clientName.slice(0, 100),
+          clientId: ask.client,
+          callId: `si_${this.newId()}`,
+        })
+        const site = manifest.name
+        switch (checked.status) {
+          case 'ok':
+            return {
+              status: 'granted',
+              adapterId: ask.adapterId,
+              siteName: site,
+              cookieDomains: manifest.session.cookieDomains,
+              until,
+            }
+          case 'logging-in':
+            return { status: 'signing-in', siteName: site, retryAfterMs: checked.retryAfterMs }
+          case 'busy':
+          case 'blocked':
+            throw new BrowserRefusal(
+              `${site} is busy or limiting requests, so no session was opened. Try again in ${Math.max(1, Math.ceil(checked.retryAfterMs / 1000))} seconds.`,
+            )
+          case 'needsUser':
+            throw new BrowserRefusal(
+              `${site}'s sign-in needs the person in the Valet app (${checked.reason}). Tell them, and try again once they have.`,
+            )
+          case 'declined':
+            throw new BrowserRefusal(`Valet couldn't check ${site}'s sign-in.`)
+          case 'failed':
+            throw new BrowserRefusal(
+              `Valet couldn't sign in to ${site} (${checked.stage}/${checked.errorClass}), so no session was opened.`,
+            )
         }
+      }
     }
     const broker = this.approvalBroker
     if (broker === null) throw new BrowserRefusal('Valet can’t ask for approvals right now.')
@@ -5327,7 +5359,7 @@ export class AppService {
           draftId: grantId,
           origins,
           purpose,
-          mode: 'read',
+          mode: 'full',
           minutes: Math.min(Math.max(ask.minutes, 1), SIGNED_IN_LIMITS.maxMinutes),
         },
         { kind: 'agent', clientId: ask.client, clientName: ask.clientName.slice(0, 100) },

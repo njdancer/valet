@@ -274,7 +274,12 @@ const subjects = {
       origins: z.array(origin).min(1).max(10),
       /** The agent's own words for why, shown as theirs. */
       purpose: displayText(200),
-      mode: z.literal('read'),
+      /**
+       * `read`: a draft's grant, as above. `full`: an agent's signed-in session (a `browse-…` id,
+       * docs/agent-browser.md#signed-in-sessions), the person's signed-in browser, unrestricted:
+       * the only wall is that the agent is never handed the credentials.
+       */
+      mode: z.enum(['read', 'full']),
       minutes: z.number().int().min(1).max(120),
     })
     .strict(),

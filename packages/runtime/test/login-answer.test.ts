@@ -233,3 +233,47 @@ describe('a call that has to log in first', () => {
     finishLogin({ status: 'failed', stage: 'login', errorClass: 'aborted', attemptStarted: false })
   })
 })
+
+// feedback #37: what borrows the tool session without a tool (an agent's signed-in browser
+// session) has it checked, and signed in again, first.
+describe('ensureSession', () => {
+  const ask = { adapterId: manifest.id, client: 'Claude', callId: 'si-1' }
+
+  it('answers ok at once when the session is signed in, running no tool code', async () => {
+    const { host, page, afterEnsure, logins } = setup()
+    page.route('GET', SESSION_URL, () => loggedIn)
+    expect(await host.ensureSession(ask)).toEqual({ status: 'ok', output: {} })
+    expect(logins).toHaveLength(0)
+    expect(afterEnsure).toEqual([])
+  })
+
+  it('starts the login when signed out, answers logging-in, and is ok once it is done', async () => {
+    const { host, clock, finishLogin, logins, trolleys } = setup()
+    const pending = host.ensureSession(ask)
+    await flush()
+    expect(logins).toHaveLength(1)
+    await clock.advance(DEFAULT_LOGIN_ANSWER_MS)
+    expect(await pending).toEqual(EARLY)
+    finishLogin({ status: 'ok' })
+    await flush()
+    expect(await host.ensureSession({ ...ask, callId: 'si-2' })).toEqual({ status: 'ok', output: {} })
+    expect(trolleys()).toBe(0)
+  })
+
+  it('says what the login said when it needs the person', async () => {
+    const { host, finishLogin } = setup()
+    const pending = host.ensureSession(ask)
+    await flush()
+    finishLogin({ status: 'needsUser', reason: 'captcha' })
+    expect(await pending).toEqual({ status: 'needsUser', reason: 'captcha' })
+  })
+
+  it('answers like a missing adapter for one it doesn’t know', async () => {
+    const { host } = setup()
+    expect(await host.ensureSession({ ...ask, adapterId: 'nope' })).toEqual({
+      status: 'failed',
+      stage: 'manifest',
+      errorClass: 'not-granted',
+    })
+  })
+})

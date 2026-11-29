@@ -70,7 +70,9 @@ function detail(serialized: SerializedRequest): string {
       return ` (${request.subject.origins
         .map(hostOf)
         .filter((h) => h !== null)
-        .join(', ')}, read only, ${request.subject.minutes} minutes)`
+        .join(
+          ', ',
+        )}, ${request.subject.mode === 'full' ? 'signed in as you' : 'read only'}, ${request.subject.minutes} minutes)`
     case 'private-network': {
       const { address, port } = request.subject
       return ` (${address}${port === null ? '' : ` port ${port}`})`

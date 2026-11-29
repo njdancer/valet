@@ -3557,7 +3557,7 @@ describe('remote access', () => {
     expect(opened[0]?.closed).toBe(true)
   })
 
-  it('lets a cloud agent open a browser signed in to an installed site, read only, once the person approves', async () => {
+  it('lets a cloud agent open a browser signed in to an installed site, once the person approves', async () => {
     const opened: ScratchRules[] = []
     const s = await approved({
       sessionBrowser: async (rules) => {
@@ -3600,7 +3600,7 @@ describe('remote access', () => {
       }
     const asked = await create()
     expect(asked.session).toBeNull()
-    expect(asked.problem).toMatch(/asked the person to let you browse Shop signed in, read only/)
+    expect(asked.problem).toMatch(/asked the person to let you browse Shop signed in as them/)
     expect(opened).toEqual([])
     const broker = (s.service as unknown as { approvalBroker: ApprovalBroker }).approvalBroker
     const pending = broker.list().filter((p) => p.request.kind === 'browser-grant')
@@ -3610,7 +3610,7 @@ describe('remote access', () => {
         draftId: expect.stringMatching(/^browse-[a-f0-9]{10}$/),
         origins: ['https://www.shop.test', 'https://login.shop.test'],
         purpose: 'To look at my recent orders',
-        mode: 'read',
+        mode: 'full',
         minutes: 20,
       },
     ])
@@ -3621,7 +3621,8 @@ describe('remote access', () => {
     const rules = opened[0] as ScratchRules
     expect(rules.signedIn).toEqual({ adapterId: 'shop', cookieDomains: ['www.shop.test'] })
     expect(rules.mayRequest(new URL('https://www.shop.test/account'))).toBe(true)
-    expect(rules.mayRequest(new URL('https://tracker.example.com/'))).toBe(false)
+    // Unrestricted (Nick, 2026-11-29): any site, as in the person's own browser.
+    expect(rules.mayRequest(new URL('https://tracker.example.com/'))).toBe(true)
     // A second session under the same grant asks nothing new.
     await create()
     expect(broker.list().filter((p) => p.request.kind === 'browser-grant')).toHaveLength(0)

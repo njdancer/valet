@@ -121,14 +121,17 @@ function replaceAll(text: string, values: ReadonlySet<string>, placeholder: stri
  * signed URLs and session ids do. A best guess on top of the cookie values replaced exactly.
  */
 export function redactTokens(text: string): string {
-  return text
-    .replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]*)?/g, '[token]')
-    .replace(/[A-Za-z0-9_+/-]{32,}={0,2}/g, (run) =>
-      run
-        .split(/(\/)/)
-        .map((part) => (tokenLike(part) ? '[token]' : part))
-        .join(''),
-    )
+  return redactJwts(text).replace(/[A-Za-z0-9_+/-]{32,}={0,2}/g, (run) =>
+    run
+      .split(/(\/)/)
+      .map((part) => (tokenLike(part) ? '[token]' : part))
+      .join(''),
+  )
+}
+
+/** JWTs taken out: the one token shape that can be told exactly. */
+export function redactJwts(text: string): string {
+  return text.replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]*)?/g, '[token]')
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -247,10 +250,11 @@ export interface ScratchRules {
   /** False for text the browser must not type (a login secret or session value Valet knows). */
   readonly mayType: (text: string) => boolean | Promise<boolean>
   /**
-   * A browser grant (docs/browser-grants.md): the browser starts with the installed adapter's
-   * tool-partition cookies on these domains, copied in one way, and is read only. Only GET, HEAD
-   * and OPTIONS requests leave it, and a page that looks like payment, bank, password or security
-   * settings closes the browser. Cookie values never reach the agent, as always.
+   * Signed in: the browser starts with the installed adapter's tool-partition cookies on these
+   * domains, copied in one way. Cookie values (and JWTs) never reach the agent.
+   * - A draft's browser grant (docs/browser-grants.md, no `session`) is also read only: only GET,
+   *   HEAD and OPTIONS leave it, and a payment, bank, password or security page closes it.
+   * - An agent's signed-in session (`session`, docs/agent-browser.md) is otherwise unrestricted.
    */
   readonly signedIn?: { readonly adapterId: string; readonly cookieDomains: readonly string[] }
   /**
@@ -368,9 +372,8 @@ export class ScratchBrowser {
     session.setUserAgent(userAgent, LANGUAGES)
     let self: ScratchBrowser | null = null
     session.filterRequests((request) => (self === null ? false : self.allow(request)))
-    // Only a session keeps what it downloads; any other scratch browser refuses downloads.
-    // A signed-in session keeps nothing: a download would carry the person's data out of it.
-    if (options.rules.session === true && options.rules.signedIn === undefined)
+    // Only a session keeps what it downloads, signed in or not; any other scratch browser refuses them.
+    if (options.rules.session === true)
       session.acceptDownloads(SCRATCH_LIMITS.downloadBytes, (event) => self?.downloaded(event))
     session.onCookieChanged((cookie) => {
       if (secretLike(cookie.value)) self?.cookieValues.add(cookie.value)
@@ -574,8 +577,7 @@ export class ScratchBrowser {
     if (result === null || typeof result !== 'object') throw new ScratchError('The page could not be read.')
     if (result.error === 'invalid-selector') throw new ScratchError('That root isn’t a valid selector.')
     if (result.error === 'not-found') throw new ScratchError('Nothing on the page matches that root.')
-    if (this.options.rules.signedIn !== undefined)
-      await this.guardPage(String(result.url ?? this.surface.url()))
+    if (this.readOnly) await this.guardPage(String(result.url ?? this.surface.url()))
     this.refs.clear()
     const nodes = (Array.isArray(result.nodes) ? result.nodes : []).map((node, index) => {
       const ref = `e${index + 1}`
@@ -602,7 +604,7 @@ export class ScratchBrowser {
     selector: string,
   ): Promise<{ readonly count: number; readonly matches: readonly QueryMatch[] }> {
     this.open()
-    if (this.options.rules.signedIn !== undefined) await this.guardPage(this.surface.url())
+    if (this.readOnly) await this.guardPage(this.surface.url())
     const raw = (await this.run(queryScript(selector))) as {
       error?: string
       count?: number
@@ -695,7 +697,7 @@ export class ScratchBrowser {
     if (raw === null || typeof raw !== 'object') throw new ScratchError('The page could not be read.')
     if (raw.error !== undefined) throw this.targetError(raw.error)
     const pageUrl = String(raw.url ?? this.surface.url())
-    if (this.options.rules.signedIn !== undefined) await this.guardPage(pageUrl)
+    if (this.readOnly) await this.guardPage(pageUrl)
     let yaml = this.scrub(absoluteUrls(String(raw.yaml ?? ''), pageUrl))
     const cut = yaml.length > SCRATCH_LIMITS.snapshotChars
     if (cut) yaml = yaml.slice(0, yaml.lastIndexOf('\n', SCRATCH_LIMITS.snapshotChars))
@@ -774,7 +776,7 @@ export class ScratchBrowser {
         throw new ScratchError('The page could not be read.')
       clip = { x, y, width: Math.min(width, 8000), height: Math.min(height, 8000) }
     }
-    if (this.options.rules.signedIn !== undefined) await this.guardPage(this.surface.url())
+    if (this.readOnly) await this.guardPage(this.surface.url())
     const png = await this.surface.screenshot({ fullPage: options.fullPage === true, clip })
     if (png === null) throw new ScratchError('The page couldn’t be pictured.')
     if (png.length > SCRATCH_LIMITS.screenshotBytes)
@@ -1057,7 +1059,9 @@ export class ScratchBrowser {
   consoleMessages(level: ConsoleMessage['level'] = 'info'): readonly ConsoleMessage[] {
     this.sessionOnly()
     const at = LEVELS.indexOf(level)
-    return this.console.filter((m) => LEVELS.indexOf(m.level) >= at)
+    const shown = this.console.filter((m) => LEVELS.indexOf(m.level) >= at)
+    if (this.options.rules.signedIn === undefined) return shown
+    return shown.map((m) => ({ ...m, text: this.scrub(m.text), source: this.scrub(m.source) }))
   }
 
   /**
@@ -1157,6 +1161,11 @@ export class ScratchBrowser {
     }
   }
 
+  /** A draft's browser grant (read only), not an agent's signed-in session (unrestricted). */
+  private get readOnly(): boolean {
+    return this.options.rules.signedIn !== undefined && this.options.rules.session !== true
+  }
+
   private sessionOnly(): void {
     if (this.options.rules.session !== true) throw new ScratchError('Only an agent’s session can do that.')
   }
@@ -1199,7 +1208,7 @@ export class ScratchBrowser {
   /** The current document, cookie values replaced: a page fixture. */
   async document(): Promise<string> {
     this.open()
-    if (this.options.rules.signedIn !== undefined) await this.guardPage(this.surface.url())
+    if (this.readOnly) await this.guardPage(this.surface.url())
     const html = await this.run(documentScript())
     if (typeof html !== 'string') throw new ScratchError('The page could not be read.')
     return this.scrub(html)
@@ -1244,7 +1253,10 @@ export class ScratchBrowser {
     // A signed-out session's cookies were set in it and are nothing of the person's.
     if (this.options.rules.session === true && !signedIn) return text
     const out = replaceAll(text, this.cookieValues, '[cookie]')
-    return signedIn ? redactTokens(out) : out
+    if (!signedIn) return out
+    // A draft's grant also guesses at long token-like runs; an agent's session takes out only what
+    // can be told exactly (cookie values, JWTs), so its links and ids stay usable (feedback #35).
+    return this.readOnly ? redactTokens(out) : redactJwts(out)
   }
 
   private allow(request: OutgoingRequest): boolean | Promise<boolean> {
@@ -1258,15 +1270,17 @@ export class ScratchBrowser {
       if (mainFrame) this.refusal = this.wentOn(url)
       return false
     }
-    // Read only: nothing that could change something on the site leaves a signed-in browser.
-    if (this.options.rules.signedIn !== undefined && !READ_METHODS.has(request.method.toUpperCase())) {
+    // A draft's browser grant is read only: nothing that could change something on the site leaves
+    // it. An agent's signed-in session is the person's browser on the site, unrestricted (Nick,
+    // 2026-11-29): its only wall is that the agent never sees the credentials.
+    if (this.readOnly && !READ_METHODS.has(request.method.toUpperCase())) {
       this.refusedWrites++
       if (mainFrame) this.refusal = POSTED
       return false
     }
     // A socket's frames, an event stream and a GET that signs out (or a link that changes
     // something by GET) are writes in a read's clothing.
-    if (this.options.rules.signedIn !== undefined && signedInRefuses(request.resourceType, url)) {
+    if (this.readOnly && signedInRefuses(request.resourceType, url)) {
       this.refusedWrites++
       if (mainFrame) this.refusal = SIGNED_IN_REFUSED_PAGE
       return false

@@ -77,7 +77,7 @@ import {
   ValetError,
 } from '@valet/core'
 import { type OpenTunnels, type RunContext, RunMeter, type TunnelSet } from '@valet/egress'
-import type { z } from 'zod'
+import { z } from 'zod'
 import type { ApprovalLookup } from './approvals'
 import type { JsonStore } from './breaker-state'
 import { CallGate, MAX_TARGET_LENGTH, NOTEWORTHY_WAIT_MS, PURPOSE_RANK, plainMethod } from './call-gate'
@@ -154,6 +154,26 @@ export const MAX_BLOCKED_EVENTS_PER_CALL = 50
 const MAX_CLIENT = 100
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const CALL_ID = /^[A-Za-z0-9_-]{1,64}$/
+/**
+ * The runtime's own session check (ensureSession): a read whose whole run is session.ensure(). Not
+ * an adapter's tool, so no client can name it, and its code is the runtime's, never the adapter's.
+ */
+const SESSION_CHECK: ToolDeclaration = {
+  name: 'valet_session_check',
+  title: 'Session check',
+  description: 'Valet checks the site session is signed in, and signs in if not.',
+  sideEffect: 'read',
+}
+const SESSION_CHECK_RUN: ToolImplementation = {
+  input: z.object({}).strict(),
+  output: z.object({}).strict(),
+  run: async (ctx) => {
+    const ensured = await ctx.session.ensure()
+    // Not ok: the run ends, and fromThrown answers with what ensure() said.
+    if (ensured.status !== 'ok') throw new ValetError('login', 'auth-failed')
+    return {}
+  },
+}
 /** The endpoint's identity label: mcp-server's identityLabel(). */
 const CLIENT_ID = /^(local|remote):[a-z0-9][a-z0-9_-]{0,63}$/
 const HASH = /^[0-9a-f]{64}$/
@@ -673,6 +693,17 @@ export class ToolHost {
   }
 
   /**
+   * Makes sure the adapter's tool session is signed in, as a tool's first session.ensure() would:
+   * the site's login check, and a login when it says signed out, with everything a call gets (the
+   * lock, the breaker, the rate budget, the audit records). For what borrows the tool session
+   * without a tool, such as an agent's signed-in browser session (feedback #37). Answers like a
+   * call: ok, logging-in (call again later), needsUser, failed, busy or blocked. No tool code runs.
+   */
+  ensureSession(request: Omit<ToolCallRequest, 'tool' | 'input'>): Promise<ToolCallResult> {
+    return this.dispatch({ ...request, tool: SESSION_CHECK.name, input: {} }, 'session')
+  }
+
+  /**
    * The choices for one of an adapter's settings, for the app to show the person (D69): one run of
    * the setting's choices tool, with everything a tool call gets (approval, the lock, the breaker,
    * the rate budget, the run policy, the audit records, redaction). Its output must also be the
@@ -700,8 +731,11 @@ export class ToolHost {
     return { status: 'ok', choices: parsed.data.choices }
   }
 
-  /** `internal`: the runtime's own run of a tool that serves a setting, which no client may call. */
-  private async dispatch(request: ToolCallRequest, internal: boolean): Promise<ToolCallResult> {
+  /**
+   * `internal`: the runtime's own run of a tool that serves a setting (true), which no client may
+   * call, or of its own session check ('session', ensureSession).
+   */
+  private async dispatch(request: ToolCallRequest, internal: boolean | 'session'): Promise<ToolCallResult> {
     // The id goes into audit events and the login marker, so it must be short and plain.
     if (typeof request.callId !== 'string' || !CALL_ID.test(request.callId))
       return failed('tool-input', 'invalid')
@@ -742,17 +776,22 @@ export class ToolHost {
     request: ToolCallRequest,
     client: string,
     transport: ClientTransport | undefined,
-    internal: boolean,
+    internal: boolean | 'session',
   ): Promise<ToolCallResult> {
     const external = signalOf(request.signal)
     if (external?.aborted) return failed('tool-run', 'aborted')
     if (!(await this.isApproved(entry))) return failed('manifest', 'not-granted')
     const manifest = entry.definition.manifest
-    const declaration = manifest.tools.find((t) => t.name === request.tool)
-    const implementation = implementationOf(entry, request.tool)
+    const session = internal === 'session'
+    // A site with no login, or a raw adapter (no browser session), has nothing to check.
+    if (session && (manifest.session.probe.kind === 'none' || runtimeOf(manifest) === 'raw'))
+      return { status: 'ok', output: {} }
+    const declaration = session ? SESSION_CHECK : manifest.tools.find((t) => t.name === request.tool)
+    const implementation = session ? SESSION_CHECK_RUN : implementationOf(entry, request.tool)
     if (declaration === undefined || implementation === undefined) return failed('manifest', 'not-found')
     // A setting's tool answers a client exactly as a tool that doesn't exist.
-    if (settingToolNames(manifest).has(declaration.name) !== internal) return failed('manifest', 'not-found')
+    if (!session && settingToolNames(manifest).has(declaration.name) !== (internal === true))
+      return failed('manifest', 'not-found')
     const input = await this.validate(implementation.input, request.input, 'tool-input')
     if (input.status !== 'ok') return input
     // Code that runs in the tool process has its own schemas there; they decide too, now, before the
@@ -1265,7 +1304,7 @@ export class ToolHost {
     const execute =
       raw !== null
         ? () => runIsolated(raw.start, raw.script, ctx, declaration.name, input)
-        : isolation === undefined
+        : isolation === undefined || declaration === SESSION_CHECK
           ? () => implementation.run(ctx, input)
           : () => runIsolated(isolation.start, isolation.script, ctx, declaration.name, input)
     // D50: a login this call starts doesn't keep the caller. If it is still running after a few

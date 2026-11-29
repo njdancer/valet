@@ -594,19 +594,24 @@ describe('an agent’s signed-in session (docs/agent-browser.md#signed-in-sessio
     expect(secretLike('abcdefghijklmnopqrst')).toBe(true)
   })
 
-  it('refuses sockets, event streams and GETs that sign out or change something, and keeps no downloads', async () => {
+  it('is unrestricted: any method, sockets, sign-out and other sites go, and downloads are kept (Nick, 2026-11-29)', async () => {
     const { browser, session } = await openSession()
     const filter = session.filter as NonNullable<typeof session.filter>
-    const get = (url: string, resourceType = 'xhr') => filter({ url, method: 'GET', resourceType })
-    expect(await get('https://shop.example.com/api/orders')).toBe(true)
-    expect(await get('wss://shop.example.com/live', 'webSocket')).toBe(false)
-    expect(await get('https://shop.example.com/stream', 'eventsource')).toBe(false)
-    expect(await get('https://shop.example.com/auth/logout', 'mainFrame')).toBe(false)
-    expect((browser as unknown as { refusal: string }).refusal).toMatch(/signs out or changes something/)
-    expect(await get('https://shop.example.com/api/SignOut')).toBe(false)
-    expect(await get('https://shop.example.com/cart/remove?id=4')).toBe(false)
-    expect(browser.writesRefused).toBe(5)
-    expect(session.downloads).toBeNull()
+    const send = (url: string, method = 'GET', resourceType = 'xhr') => filter({ url, method, resourceType })
+    expect(await send('https://shop.example.com/api/orders', 'POST')).toBe(true)
+    expect(await send('https://shop.example.com/stream', 'GET', 'eventsource')).toBe(true)
+    expect(await send('https://shop.example.com/auth/logout', 'GET', 'mainFrame')).toBe(true)
+    expect(await send('https://shop.example.com/cart/remove?id=4', 'DELETE')).toBe(true)
+    expect(browser.writesRefused).toBe(0)
+    expect(session.downloads).not.toBeNull()
+  })
+
+  it('shows no JWT, but leaves long ids and signed paths usable', async () => {
+    const { browser } = await openSession()
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+    expect(browser.scrub(`/shop/mylists/pastshops/AbCdEfGhIjKlMnOpQrStUvWxYz012345 ${jwt}`)).toBe(
+      '/shop/mylists/pastshops/AbCdEfGhIjKlMnOpQrStUvWxYz012345 [token]',
+    )
   })
 })
 
