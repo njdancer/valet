@@ -87,4 +87,42 @@ describe('requestCard', () => {
     } as ApprovalRequest)
     expect(long.lines.every((l) => l.text.length <= 300)).toBe(true)
   })
+
+  it('hands a card that leaves something out to the Mac alone', () => {
+    const items = Array.from({ length: 40 }, (_, i) => ({
+      app: 'calendar',
+      id: `cal-${i}`,
+      label: `Calendar ${i}`,
+      level: 'read',
+    }))
+    const card = requestCard({
+      ...base,
+      kind: 'agent-access',
+      tier: 'approve',
+      subject: { clientId: 'remote:x', items, full: [], tools: [], capabilities: [] },
+    } as ApprovalRequest)
+    expect(card.lines).toHaveLength(30)
+    expect(card.lines.at(-1)).toMatchObject({ tone: 'strong', claim: false })
+    expect(card.phoneApprovable).toBe(false)
+    expect(requestCard(grant).phoneApprovable).toBe(true)
+  })
+
+  it('counts length as the phone does, in UTF-16 units', () => {
+    const card = requestCard({
+      ...base,
+      kind: 'setting',
+      tier: 'approve',
+      subject: {
+        scope: 'valet',
+        adapterId: null,
+        setting: 'x',
+        label: '😀'.repeat(40),
+        from: '😀'.repeat(60),
+        to: '😀'.repeat(60),
+      },
+    } as ApprovalRequest)
+    for (const l of card.lines) expect(l.text.length).toBeLessThanOrEqual(300)
+    expect(card.phoneApprovable).toBe(false)
+    expect(() => serializeRequest(withCard({ ...grant }))).not.toThrow()
+  })
 })

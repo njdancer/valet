@@ -42,12 +42,22 @@ const AREA_LABELS: Readonly<Record<string, string>> = {
 /** The card for a request the Mac is about to serialise. Never throws: a value that isn't display text is left out. */
 export function requestCard(request: Unsigned): RequestCard {
   const lines: RequestCardLine[] = []
+  // Anything left out or cut short: then the card isn't the whole request, so only the Mac, which
+  // shows it all, may approve it (as with a raw call whose input the phone can't show whole).
+  let lost = false
   const line = (text: string, tone: Tone = 'neutral', label?: string, claim = false) => {
-    if (lines.length >= MAX_LINES) return
+    if (lines.length >= MAX_LINES - 1) {
+      lost = true
+      return
+    }
     const clipped = clip(text, 300)
-    if (clipped === null) return
-    const l = label === undefined ? null : clip(label, 40)
-    lines.push({ ...(l === null ? {} : { label: l }), text: clipped, tone, claim })
+    const l = label === undefined ? undefined : clip(label, 40)
+    if (clipped === null || l === null) {
+      lost = true
+      return
+    }
+    if (clipped !== text || (label !== undefined && l !== label)) lost = true
+    lines.push({ ...(l === undefined ? {} : { label: l }), text: clipped, tone, claim })
   }
   const site = (adapterId: string) => request.display?.domain ?? adapterId
   let kindWord: string
@@ -223,13 +233,15 @@ export function requestCard(request: Unsigned): RequestCard {
       break
   }
 
+  if (lost)
+    lines.push({ text: 'Not all of this fits here. See it whole on your Mac.', tone: 'strong', claim: false })
   return {
     v: 1,
     kindWord: clip(kindWord, 40) ?? 'Request',
     title: clip(title, 160) ?? 'A request from Valet',
     lines,
     input,
-    phoneApprovable: approvableOn(request.kind, request.subject).includes('phone'),
+    phoneApprovable: !lost && approvableOn(request.kind, request.subject).includes('phone'),
   }
 }
 
@@ -238,9 +250,20 @@ export function withCard<R extends Unsigned>(request: R): R & { card: RequestCar
   return { ...request, card: requestCard(request) }
 }
 
+/**
+ * At most `max` UTF-16 units, as the phone counts (zod counts code points, which is never more),
+ * cut at a code point and ended with an ellipsis; null if the result isn't display text.
+ */
 function clip(text: string, max: number): string | null {
-  const chars = [...text]
-  const out = chars.length <= max ? text : `${chars.slice(0, max - 1).join('')}…`
+  let out = text
+  if (text.length > max) {
+    let cut = ''
+    for (const ch of text) {
+      if (cut.length + ch.length > max - 1) break
+      cut += ch
+    }
+    out = `${cut}…`
+  }
   return isDisplayText(out) ? out : null
 }
 

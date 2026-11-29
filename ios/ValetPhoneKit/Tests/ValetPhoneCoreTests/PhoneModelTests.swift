@@ -165,6 +165,7 @@ final class PhoneModelTests: XCTestCase {
     XCTAssertTrue(entry.card.rows.contains { $0.marker == "Calendar" && $0.text == "Family" && !$0.isClaim })
     XCTAssertTrue(entry.card.rows.contains { $0.marker == "With" && $0.text.contains("sam@example.com") && $0.isClaim })
     XCTAssertEqual(entry.card.agentWords, "Sharing the family calendar so I can plan pick-ups.")
+    XCTAssertEqual(entry.card.askedBy, "Asked by Claude app", "a display block with a newer key is still read")
     XCTAssertNil(entry.card.macOnlyReason)
     XCTAssertFalse(entry.card.faceIDReason.contains("sam@example.com"), "nothing the agent wrote reaches Face ID")
     XCTAssertEqual(model.approveBlocker(entry.id, readTicked: false, typedCode: nil), .needsReadTick)

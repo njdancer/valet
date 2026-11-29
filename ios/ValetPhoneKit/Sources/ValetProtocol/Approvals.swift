@@ -518,12 +518,13 @@ public struct RequestDisplay: Equatable, Sendable {
     agentTests: nil
   )
 
-  static func parse(_ value: JSONValue, _ path: String) throws -> RequestDisplay {
-    let f = try Fields(value, path: path, required: [], optional: ["because", "client", "domain", "followOns", "checks", "agentTests", "fromAdapter"])
+  /// `lenient`: keys a newer Mac added are skipped (the generic card's reading only).
+  static func parse(_ value: JSONValue, _ path: String, lenient: Bool = false) throws -> RequestDisplay {
+    let f = try Fields(value, path: path, required: [], optional: ["because", "client", "domain", "followOns", "checks", "agentTests", "fromAdapter"], ignoringUnknown: lenient)
     var d = RequestDisplay.empty
     if f.has("because") { d.because = try f.display("because", max: 200) }
     if f.has("client") {
-      let c = try Fields(try f.raw("client"), path: "\(path).client", required: ["label", "badge"])
+      let c = try Fields(try f.raw("client"), path: "\(path).client", required: ["label", "badge"], ignoringUnknown: lenient)
       d.clientLabel = try c.display("label", max: 100)
       d.clientBadge = try c.oneOf("badge", ["local", "remote", "app", "person"])
     }
@@ -531,11 +532,11 @@ public struct RequestDisplay: Equatable, Sendable {
     if f.has("followOns") { d.followOns = try f.displays("followOns", max: 10, itemMax: 120) }
     if f.has("checks") { d.checks = try f.displays("checks", max: 20, itemMax: 200) }
     if f.has("agentTests") {
-      let t = try Fields(try f.raw("agentTests"), path: "\(path).agentTests", required: ["passed", "failed"])
+      let t = try Fields(try f.raw("agentTests"), path: "\(path).agentTests", required: ["passed", "failed"], ignoringUnknown: lenient)
       d.agentTests = AgentTests(passed: try t.int("passed", min: 0, max: 10_000), failed: try t.int("failed", min: 0, max: 10_000))
     }
     if f.has("fromAdapter") {
-      let a = try Fields(try f.raw("fromAdapter"), path: "\(path).fromAdapter", required: [], optional: ["siteName", "toolTitles"])
+      let a = try Fields(try f.raw("fromAdapter"), path: "\(path).fromAdapter", required: [], optional: ["siteName", "toolTitles"], ignoringUnknown: lenient)
       if a.has("siteName") { d.siteName = try a.display("siteName", max: 80) }
       if a.has("toolTitles") {
         guard let entries = try a.raw("toolTitles").object else { throw SchemaError("\(path).toolTitles", "expected an object") }
@@ -685,7 +686,7 @@ public struct ApprovalRequest: Equatable, Sendable {
       subject: .other(kind: kindName),
       // The Mac's Because row and the asker's label, when this build can read them; else left out.
       context: f.has("context") ? (try? RequestContext.parse(f.raw("context"), "request.context")) : nil,
-      display: (f.has("display") ? (try? RequestDisplay.parse(f.raw("display"), "request.display")) : nil) ?? .empty,
+      display: (f.has("display") ? (try? RequestDisplay.parse(f.raw("display"), "request.display", lenient: true)) : nil) ?? .empty,
       card: try RequestCard.parse(try f.raw("card"), "request.card")
     )
   }
