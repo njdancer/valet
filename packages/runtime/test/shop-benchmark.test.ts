@@ -25,6 +25,7 @@ import {
 
 const HASH = 'a'.repeat(64)
 const ITEMS = 30
+const PRODUCTS = '/apis/ui/products/'
 const fixture = (name: string): any =>
   JSON.parse(
     readFileSync(new URL(`../../../adapters/woolworths/test/fixtures/${name}`, import.meta.url), 'utf8'),
@@ -49,6 +50,15 @@ function shop(random: () => number = () => 0.5) {
   driver.page.fetch = async (url: string, init?: FetchInit): Promise<FetchResult> => {
     const key = `${(init?.method ?? 'GET').toUpperCase()} ${new URL(url).pathname}`
     requests.push(key)
+    // The catalogue lookup a cart write makes for products the trolley doesn't show (0.7.0): every
+    // product is sold by the item.
+    const path = new URL(url).pathname
+    if (path.startsWith(PRODUCTS)) {
+      const codes = path.slice(PRODUCTS.length).split(',').map(Number)
+      return json(
+        codes.map((Stockcode) => ({ Stockcode, Unit: 'Each', MinimumQuantity: 1, SupplyLimit: 36 })),
+      )
+    }
     const answer = answers[key]
     if (answer === undefined) throw new Error(`no answer for ${key}`)
     return structuredClone(answer)
@@ -102,7 +112,7 @@ describe('a thirty-item shop at Woolworths’ pacing', () => {
   // (78 requests and 19 minutes for search-then-add, 41 and 10 for adds only).
   const list = Array.from({ length: ITEMS }, (_, i) => ({ stockcode: stockcode(i), quantity: 1 }))
 
-  it('search then add for each item runs into the hourly cap at item thirty', async () => {
+  it('search then add for each item runs into the hourly cap at item twenty', async () => {
     const s = shop()
     let refused: { item: number; result: ToolCallResult } | undefined
     for (let i = 0; i < ITEMS && refused === undefined; i++) {
@@ -112,59 +122,68 @@ describe('a thirty-item shop at Woolworths’ pacing', () => {
     }
 
     expect(s.gapMs).toBe(10_000)
-    // Each add is two requests, the trolley read and the write; a search is one; and the login
-    // probe comes once a minute. Twenty-nine items in, the hour's hundred are spent.
-    expect(refused?.item).toBe(29)
+    // Each add is three requests, the trolley read, the catalogue read that says the new product is
+    // sold by the item (0.7.0, valet-feedback#38) and the write; a search is one; and the login probe
+    // comes once a minute. Twenty items in, the hour's hundred are spent. It was twenty-nine items
+    // and 102 requests before the catalogue read.
+    expect(refused?.item).toBe(20)
     expect(refused?.result).toMatchObject({ status: 'blocked', cause: 'hourly-cap' })
-    expect(s.count('POST /api/v3/ui/trolley/update')).toBe(29)
-    expect(s.count('GET /apis/ui/Trolley')).toBe(29)
+    expect(s.count('POST /api/v3/ui/trolley/update')).toBe(20)
+    expect(s.count('GET /apis/ui/Trolley')).toBe(20)
+    expect(s.requests.filter((r) => r.startsWith(`GET ${PRODUCTS}`))).toHaveLength(20)
+    expect(s.requests).toHaveLength(100)
+    expect(s.seconds()).toBe(1477.5)
+  })
+
+  it('adds only, from stockcodes already known (a saved list): the hourly cap stops item thirty', async () => {
+    const s = shop()
+    for (let i = 0; i < ITEMS - 1; i++) await s.run('add_to_cart', { stockcode: stockcode(i), quantity: 1 })
+    const last = await s.call('add_to_cart', { stockcode: stockcode(ITEMS - 1), quantity: 1 })
+
+    // Twenty-nine trolley reads, catalogue reads and writes, and a probe once a minute. It was 77
+    // requests and 19 minutes for all thirty before the catalogue read (0.7.0): update_cart is the
+    // way to fill a list.
+    expect(last).toMatchObject({ status: 'blocked', cause: 'hourly-cap' })
+    expect(s.count('POST /api/v3/ui/trolley/update')).toBe(ITEMS - 1)
+    expect(s.count('GET /apis/ui/Trolley')).toBe(ITEMS - 1)
+    expect(s.probes()).toBe(15)
     expect(s.requests).toHaveLength(102)
     expect(s.seconds()).toBe(1512.5)
   })
 
-  it('adds only, from stockcodes already known (a saved list): 31 calls, 77 requests, 19 minutes', async () => {
-    const s = shop()
-    for (let i = 0; i < ITEMS; i++) await s.run('add_to_cart', { stockcode: stockcode(i), quantity: 1 })
-    await s.run('get_cart', {})
-
-    // Thirty trolley reads and thirty writes, a probe once a minute, then get_cart's probe and read.
-    expect(s.count('POST /api/v3/ui/trolley/update')).toBe(ITEMS)
-    expect(s.count('GET /apis/ui/Trolley')).toBe(ITEMS + 1)
-    expect(s.probes()).toBe(16)
-    expect(s.requests).toHaveLength(77)
-    expect(s.seconds()).toBe(1140)
-  })
-
-  it('sets each quantity outright instead of adding: 31 calls, 40 requests, 10 minutes', async () => {
+  it('sets each quantity outright instead of adding: 31 calls, 77 requests, 19 minutes', async () => {
     const s = shop()
     for (let i = 0; i < ITEMS; i++) await s.run('set_cart_quantity', { stockcode: stockcode(i), quantity: 1 })
     await s.run('get_cart', {})
 
-    // No trolley read before the write. It was 62 requests and 10 minutes.
-    expect(s.requests).toHaveLength(40)
-    expect(s.seconds()).toBe(577.5)
+    // No trolley read before the write, but the catalogue read (0.7.0). It was 40 requests and 10
+    // minutes before it, and 62 and 10 before that.
+    expect(s.requests).toHaveLength(77)
+    expect(s.seconds()).toBe(1140)
   })
 
-  it('searches, then one update_cart for the whole list: 32 calls, 35 requests, 8.5 minutes', async () => {
+  it('searches, then one update_cart for the whole list: 32 calls, 36 requests, 8.5 minutes', async () => {
     const s = shop()
     for (let i = 0; i < ITEMS; i++) await s.run('search_products', { query: `item ${i}` })
     await s.run('update_cart', { items: list })
     await s.run('get_cart', {})
 
     expect(s.calls()).toBe(32)
-    // Thirty searches, one trolley read and one write for the list, get_cart's read, and probes.
+    // Thirty searches, one trolley read, one catalogue read and one write for the list, get_cart's
+    // read, and probes. It was 35 requests before the catalogue read (0.7.0).
     expect(s.count('POST /apis/ui/Search/products')).toBe(ITEMS)
     expect(s.count('POST /api/v3/ui/trolley/update')).toBe(1)
     expect(s.count('GET /apis/ui/Trolley')).toBe(2)
-    expect(s.requests).toHaveLength(35)
-    expect(s.seconds()).toBe(505)
+    expect(s.requests.filter((r) => r.startsWith(`GET ${PRODUCTS}`))).toHaveLength(1)
+    expect(s.requests).toHaveLength(36)
+    expect(s.seconds()).toBe(517.5)
     for (const draw of [0, 0.999999]) {
       const other = shop(() => draw)
       for (let i = 0; i < ITEMS; i++) await other.run('search_products', { query: `item ${i}` })
       await other.run('update_cart', { items: list })
       await other.run('get_cart', {})
-      expect(other.requests).toHaveLength(35)
-      expect(Math.abs(other.seconds() - 505)).toBeLessThanOrEqual(5)
+      expect(other.requests).toHaveLength(36)
+      expect(Math.abs(other.seconds() - 517.5)).toBeLessThanOrEqual(10)
     }
   })
 
@@ -173,7 +192,7 @@ describe('a thirty-item shop at Woolworths’ pacing', () => {
     for (let i = 0; i < ITEMS; i++) await s.run('search_products', { query: `item ${i}` })
     await s.run('update_cart', { items: list })
     await s.run('get_cart', {})
-    expect(s.requests).toHaveLength(35)
+    expect(s.requests).toHaveLength(36)
 
     // The second shop gets as far as the cap and no further.
     let refused: ToolCallResult | undefined
@@ -207,6 +226,7 @@ describe('a thirty-item shop at Woolworths’ pacing', () => {
     expect(s.requests).toEqual([
       'GET /api/ui/v2/bootstrap',
       'GET /apis/ui/Trolley',
+      `GET ${PRODUCTS}${stockcode(1)}`,
       'POST /api/v3/ui/trolley/update',
       'GET /api/ui/v2/bootstrap',
       'GET /apis/ui/Trolley',

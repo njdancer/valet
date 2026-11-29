@@ -82,6 +82,24 @@ export function buildProduct(entry: CatalogueEntry, tileId: number): Product {
     IsCentreTag: false,
   })
 
+  if (entry.soldBy === 'weight') {
+    // The fields the live deli ham (129693) differs by from a product sold by the item.
+    const per100g = roundMoney(entry.price / 10)
+    Object.assign(product, {
+      Unit: 'KG',
+      MinimumQuantity: 0.1,
+      DisplayQuantity: 0.1,
+      IncrementalMinimumQuantity: 100,
+      IncrementalMinimumQuantityUnit: 'g',
+      IncrementalPrice: per100g,
+      IncrementalWasPrice: roundMoney(entry.wasPrice / 10),
+      UnitWeightInGrams: 100,
+      SupplyLimit: 10,
+      ProductLimit: 10,
+      MaxSupplyLimitMessage: '10 item limit',
+    })
+  }
+
   Object.assign(product.AdditionalAttributes, {
     brand: entry.brand.toLowerCase(),
     description: entry.displayName,
@@ -116,6 +134,11 @@ export const catalogue: readonly Product[] = entries.map((entry, index) => build
 
 const byStockcode = new Map(catalogue.map((product) => [product.Stockcode, product]))
 const placements = new Map(entries.map((e) => [e.stockcode, { department: e.department, aisle: e.aisle }]))
+
+/** True when the product is sold by the kilogram, so a trolley line holds kilograms. */
+export function soldByWeight(product: Product): boolean {
+  return product['Unit'] === 'KG'
+}
 
 /** A fresh copy of the product, or null when the stockcode isn't sold. */
 export function findProduct(stockcode: number): Product | null {

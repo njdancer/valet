@@ -180,6 +180,22 @@ export function productDetailResponse(stockcode: number, trolley: Trolley): Deta
   return response
 }
 
+/**
+ * The `GET /apis/ui/products/<stockcode>,<stockcode>,...` body: the products sold among those asked
+ * for, as tiles, in the order asked (live, anonymous, 2026-11-29). Null for a list that isn't
+ * stockcodes. Unknown stockcodes are left out; what the live site does with one is unseen.
+ */
+export function productsResponse(list: string, trolley: Trolley): JsonObject[] | null {
+  const codes = list.split(',')
+  if (codes.length === 0 || codes.length > 50 || !codes.every((code) => /^\d{1,9}$/.test(code))) return null
+  const products: JsonObject[] = []
+  for (const code of codes) {
+    const product = findProduct(Number(code))
+    if (product !== null) products.push(withTrolley(product, trolley))
+  }
+  return products
+}
+
 /** The 404 body for an unknown stockcode: the detail envelope with every field empty. Assumed. */
 export function productNotFoundResponse(): DetailBody {
   const response = productDetailTemplate()

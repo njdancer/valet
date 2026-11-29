@@ -52,6 +52,25 @@ site does, and the numbers are:
 So a whole shop goes in one `update_cart`, which the server's instructions already suggest for a
 list. Search-then-add item by item no longer fits the hour's 100 requests.
 
+## Update, 2026-11-29: a catalogue read before a cart write (Woolworths 0.7.0)
+
+A deli product sold "per 100g" keeps its trolley line in kilograms, so `quantity: 2` stored 2 kg
+(valet-feedback#38). The cart tools now take weight as `grams`, and before writing they read how
+each product is sold: from the trolley when the line is there already, otherwise with one
+`GET /apis/ui/products/:stockcodes` for every new product in the call. That read costs one request
+per call that puts a new product in the cart:
+
+| How the agent shops                                | Calls | Requests | Time                  |
+| -------------------------------------------------- | ----- | -------- | --------------------- |
+| `search_products` then `add_to_cart` for each item | 41    | 100      | hourly cap at item 21 |
+| `add_to_cart` only, stockcodes already known       | 30    | 102      | hourly cap at item 30 |
+| `set_cart_quantity` only, stockcodes already known | 31    | 77       | 19 min                |
+| `search_products` for each, then one `update_cart` | 32    | 36       | 8.6 min               |
+
+One `update_cart` for the list costs one request more than before; item-by-item tools cost one
+more per item. If the signed-in catalogue answer's `QuantityInTrolley` proves to match the cart, an
+add could read it instead of the trolley and get back to two requests.
+
 ## And with the rest of D28's pacing
 
 D28's jitter (each gap 10 to 15 s) and its cap of four requests a minute are now built too, after

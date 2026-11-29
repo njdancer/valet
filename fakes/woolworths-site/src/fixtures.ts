@@ -40,6 +40,11 @@ export interface CatalogueEntry {
   readonly department: string
   readonly aisle: string
   readonly available: boolean
+  /**
+   * "weight" for a product sold by the kilogram, as the live deli counter's are (stockcode 129693,
+   * 2026-11-29): its price is per kg and a trolley line holds kilograms, in 100 g steps.
+   */
+  readonly soldBy?: 'weight'
 }
 
 const load = (name: FixtureName): unknown => fixtureFile(name)

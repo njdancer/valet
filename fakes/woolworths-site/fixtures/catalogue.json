@@ -448,5 +448,21 @@
     "department": "pantry",
     "aisle": "cereal",
     "available": true
+  },
+  {
+    "stockcode": 129693,
+    "displayName": "Champagne Leg Ham Shaved From The Deli per 100g",
+    "name": "Champagne Leg Ham Shaved From The Deli",
+    "brand": "Deli Fresh",
+    "variety": "Leg Ham",
+    "packageSize": "per 100g",
+    "price": 24,
+    "wasPrice": 24,
+    "cupPrice": 24,
+    "cupMeasure": "1KG",
+    "department": "deli",
+    "aisle": "sliced meats",
+    "available": true,
+    "soldBy": "weight"
   }
 ]
