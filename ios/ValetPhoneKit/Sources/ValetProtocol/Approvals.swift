@@ -201,6 +201,9 @@ public enum ApprovalSubject: Equatable, Sendable {
   case irreversibleCall(IrreversibleCall)
   case resume(from: String)
   case devicePair(DevicePair)
+  /// A kind this build doesn't know, or a subject it can't read whole: only the request's own card
+  /// (RequestCard) is shown. The name is the Mac's, kept for logs.
+  case other(kind: String)
 
   static func parse(kind: ApprovalKind, _ value: JSONValue, _ path: String) throws -> ApprovalSubject {
     switch kind {
@@ -548,10 +551,77 @@ public struct RequestDisplay: Equatable, Sendable {
   }
 }
 
+/// The card every request carries, ready to show (`requestCardSchema` in core). The phone shows it
+/// only for a request it can't read whole; it builds its own, richer card for the rest. Keys this
+/// build doesn't know are skipped: anything that changes what an answer means bumps `v`.
+public struct RequestCard: Equatable, Sendable {
+  public enum Tone: String, Sendable { case neutral, caution, strong }
+
+  public struct Line: Equatable, Sendable {
+    public let label: String?
+    public let text: String
+    public let tone: Tone
+    /// Written by the agent or the adapter's author: shown as theirs.
+    public let claim: Bool
+  }
+
+  /// What the person gives with a yes, besides Face ID.
+  public enum Input: Equatable, Sendable {
+    /// Nothing but Face ID (core's `none`).
+    case plain
+    case choice([ApprovalSubject.Choice])
+    case code
+  }
+
+  public let kindWord: String
+  public let title: String
+  public let lines: [Line]
+  public let input: Input
+  public let phoneApprovable: Bool
+
+  static func parse(_ value: JSONValue, _ path: String) throws -> RequestCard {
+    let f = try Fields(
+      value, path: path, required: ["v", "kindWord", "title", "lines", "input", "phoneApprovable"], ignoringUnknown: true
+    )
+    try f.literal("v", 1)
+    let lines = try f.array("lines", max: 30) { item, at -> Line in
+      let l = try Fields(item, path: at, required: ["text", "tone", "claim"], optional: ["label"], ignoringUnknown: true)
+      guard let tone = Tone(rawValue: try l.string("tone")) else { throw SchemaError("\(at).tone", "unknown tone") }
+      return Line(
+        label: try (l.has("label") ? l.display("label", max: 40) : nil),
+        text: try l.display("text", max: 300),
+        tone: tone,
+        claim: try l.bool("claim")
+      )
+    }
+    let i = try Fields(try f.raw("input"), path: "\(path).input", required: ["kind"], optional: ["choices"], ignoringUnknown: true)
+    let input: Input
+    // An input this build doesn't know can't be given, so the card can't be answered here.
+    switch try i.string("kind") {
+    case "none": input = .plain
+    case "code": input = .code
+    case "choice":
+      input = .choice(try i.array("choices", min: 2, max: 50) { item, at in
+        let c = try Fields(item, path: at, required: ["value", "label"])
+        return ApprovalSubject.Choice(value: try c.string("value", min: 1, max: 200), label: try c.display("label", max: 120))
+      })
+    default: throw SchemaError("\(path).input", "unknown input")
+    }
+    return RequestCard(
+      kindWord: try f.display("kindWord", max: 40),
+      title: try f.display("title", max: 160),
+      lines: lines,
+      input: input,
+      phoneApprovable: try f.bool("phoneApprovable")
+    )
+  }
+}
+
 public struct ApprovalRequest: Equatable, Sendable {
   public let id: String
   public let macId: String
-  public let kind: ApprovalKind
+  /// Nil when this build doesn't know the kind (subject `.other`).
+  public let kind: ApprovalKind?
   public let requester: Requester
   public let agentNote: String?
   public let createdAt: Date
@@ -559,11 +629,15 @@ public struct ApprovalRequest: Equatable, Sendable {
   public let subject: ApprovalSubject
   public let context: RequestContext?
   public let display: RequestDisplay
+  /// The Mac's ready-to-show card, when it sent one this build can read.
+  public let card: RequestCard?
+  /// True when only `card` could be read: the card is all the phone shows.
+  public var isGeneric: Bool { if case .other = subject { return true } else { return false } }
 
   public static func parse(_ value: JSONValue) throws -> ApprovalRequest {
     let f = try Fields(value, path: "request", required: [
       "v", "id", "macId", "requester", "agentNote", "createdAt", "expiresAt", "kind", "tier", "subject",
-    ], optional: ["context", "display"])
+    ], optional: ["context", "display", "card"])
     try f.literal("v", 1)
     guard let kind = ApprovalKind(rawValue: try f.string("kind")) else { throw SchemaError("request.kind", "unknown") }
     try f.literal("tier", kind.tier)
@@ -580,7 +654,39 @@ public struct ApprovalRequest: Equatable, Sendable {
       expiresAt: expiresAt,
       subject: try ApprovalSubject.parse(kind: kind, try f.raw("subject"), "request.subject"),
       context: try (f.has("context") ? RequestContext.parse(f.raw("context"), "request.context") : nil),
-      display: try (f.has("display") ? RequestDisplay.parse(f.raw("display"), "request.display") : .empty)
+      display: try (f.has("display") ? RequestDisplay.parse(f.raw("display"), "request.display") : .empty),
+      // A card this build can't read doesn't spoil a request it can: the subject is shown instead.
+      card: f.has("card") ? (try? RequestCard.parse(f.raw("card"), "request.card")) : nil
+    )
+  }
+
+  /// A request this build can't read whole (a kind, a field or a value added since it was built),
+  /// read for its card alone (docs/approval-broker.md#the-generic-card). The parts the phone acts
+  /// on are checked as strictly as ever: the ids, the times, who asked, and the card's own text.
+  /// Everything else is left to the Mac, which checks any answer against the request it made.
+  /// Throws if there is no card this build can read: then the app needs an update.
+  public static func parseGeneric(_ value: JSONValue) throws -> ApprovalRequest {
+    let f = try Fields(value, path: "request", required: [
+      "v", "id", "macId", "requester", "agentNote", "createdAt", "expiresAt", "kind", "card",
+    ], optional: ["context", "display"], ignoringUnknown: true)
+    try f.literal("v", 1)
+    let kindName = try f.string("kind", pattern: "[a-z][a-z0-9-]{0,63}")
+    let createdAt = try f.dateTime("createdAt")
+    let expiresAt = try f.dateTime("expiresAt")
+    guard expiresAt > createdAt else { throw SchemaError("request", "expires before created") }
+    return ApprovalRequest(
+      id: try f.string("id", pattern: Patterns.requestId),
+      macId: try f.string("macId", pattern: Patterns.keyId),
+      kind: nil,
+      requester: try Requester.parse(try f.raw("requester"), "request.requester"),
+      agentNote: try f.nullableDisplay("agentNote", max: 280),
+      createdAt: createdAt,
+      expiresAt: expiresAt,
+      subject: .other(kind: kindName),
+      // The Mac's Because row and the asker's label, when this build can read them; else left out.
+      context: f.has("context") ? (try? RequestContext.parse(f.raw("context"), "request.context")) : nil,
+      display: (f.has("display") ? (try? RequestDisplay.parse(f.raw("display"), "request.display")) : nil) ?? .empty,
+      card: try RequestCard.parse(try f.raw("card"), "request.card")
     )
   }
 
@@ -594,6 +700,8 @@ public struct ApprovalRequest: Equatable, Sendable {
     // A raw call whose input the card can't show whole: only the Mac shows all of it.
     case let .irreversibleCall(call):
       return call.raw?.inputComplete ?? true
+    // Only the Mac's word for it; the Mac checks again, by its own rules, before using an answer.
+    case .other: return card?.phoneApprovable ?? false
     default: return true
     }
   }

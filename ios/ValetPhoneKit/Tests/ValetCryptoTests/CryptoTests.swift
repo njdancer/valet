@@ -11,6 +11,8 @@ final class CoreVectorTests: XCTestCase {
   struct Vectors: Decodable {
     struct Request: Decodable { let kind: String; let text: String; let digest: String }
     struct Invalid: Decodable { let why: String; let text: String }
+    struct FutureCard: Decodable { let title: String; let kindWord: String; let phoneApprovable: Bool }
+    struct Future: Decodable { let why: String; let text: String; let digest: String; let card: FutureCard? }
     struct Signed: Decodable { let payload: String; let signature: String }
     struct Record: Decodable { let signed: Signed; let deviceId: String }
     struct Hello: Decodable { let id: String; let nonce: String; let relay: String; let payload: String }
@@ -29,6 +31,7 @@ final class CoreVectorTests: XCTestCase {
     let macId: String
     let macApprovalKey: String
     let requests: [Request]
+    let futureRequests: [Future]
     let invalidRequests: [Invalid]
     let deviceRecord: Record
     let hello: Hello
@@ -50,12 +53,41 @@ final class CoreVectorTests: XCTestCase {
     for r in v.requests {
       let value = try JSON.parse(r.text)
       let request = try ApprovalRequest.parse(value)
-      XCTAssertEqual(request.kind.rawValue, r.kind)
+      XCTAssertEqual(request.kind?.rawValue, r.kind)
+      // Every request the broker sends carries a card this build reads, as a fallback.
+      XCTAssertNotNil(request.card, r.kind)
+      XCTAssertEqual(request.card?.phoneApprovable, request.approvableOnPhone, r.kind)
       XCTAssertEqual(Signing.digest(.approvalRequest, r.text), r.digest, r.kind)
       // The Swift serialiser writes exactly what canonicalJson wrote.
       XCTAssertEqual(JSON.canonical(value), r.text, r.kind)
       if r.kind == "setting" {
         XCTAssertEqual(request.display.agentTests, RequestDisplay.AgentTests(passed: 3, failed: 1))
+      }
+    }
+  }
+
+  /// A Mac newer than this build: each request is shown from its card, signed over the same
+  /// digest, and approvable here only when the Mac says so. One with no card can't be shown.
+  func testRequestsFromANewerMacAreReadForTheirCards() throws {
+    let future = try vectors().futureRequests
+    XCTAssertGreaterThanOrEqual(future.count, 5)
+    for r in future {
+      let value = try JSON.parse(r.text)
+      XCTAssertThrowsError(try ApprovalRequest.parse(value), "\(r.why): this build can't read it whole")
+      XCTAssertEqual(Signing.digest(.approvalRequest, r.text), r.digest, r.why)
+      guard let expected = r.card else {
+        XCTAssertThrowsError(try ApprovalRequest.parseGeneric(value), r.why)
+        continue
+      }
+      let request = try ApprovalRequest.parseGeneric(value)
+      XCTAssertTrue(request.isGeneric, r.why)
+      XCTAssertNil(request.kind, r.why)
+      XCTAssertEqual(request.card?.title, expected.title, r.why)
+      XCTAssertEqual(request.card?.kindWord, expected.kindWord, r.why)
+      XCTAssertEqual(request.approvableOnPhone, expected.phoneApprovable, r.why)
+      if r.why.contains("pick") {
+        guard case let .choice(choices)? = request.card?.input else { return XCTFail("no pick: \(r.why)") }
+        XCTAssertGreaterThanOrEqual(choices.count, 2)
       }
     }
   }

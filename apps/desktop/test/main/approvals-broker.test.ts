@@ -764,7 +764,7 @@ describe('a written file fails', () => {
     const data = structuredClone(t.ledger.data)
     const evidence = data.evidence[0]
     if (evidence === undefined) throw new Error('no evidence')
-    evidence.requestText = evidence.requestText.replace('get_quote', 'buy_now_')
+    evidence.requestText = evidence.requestText.replaceAll('get_quote', 'buy_now_')
     await t.ledger.commit((draft) => {
       draft.evidence = data.evidence
     })

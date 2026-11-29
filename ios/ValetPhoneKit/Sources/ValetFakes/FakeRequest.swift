@@ -16,6 +16,10 @@ public struct FakeRequest: Sendable {
   /// For a remote client's consent: the code the browser shows, which the Mac keeps beside the
   /// request (it is never in the request text).
   public var consentCode: String?
+  /// A newer Mac's request: a kind name this build doesn't know (the tier is `kind`'s), and the
+  /// ready-to-show card it carries (RequestCard).
+  public var kindName: String?
+  public var card: JSONValue?
 
   public init(
     id: String? = nil, kind: ApprovalKind, subject: JSONValue, requester: JSONValue, agentNote: String? = nil,
@@ -39,8 +43,9 @@ public struct FakeRequest: Sendable {
       ("agentNote", agentNote.map { .string($0) } ?? .null),
       ("createdAt", .string(ISOTime.format(now))),
       ("expiresAt", .string(ISOTime.format(now.addingTimeInterval(ttl ?? kind.ttl)))),
-      ("kind", .string(kind.rawValue)), ("tier", .string(kind.tier)), ("subject", subject),
+      ("kind", .string(kindName ?? kind.rawValue)), ("tier", .string(kind.tier)), ("subject", subject),
     ]
+    if let card { entries.append(("card", card)) }
     if !display.isEmpty { entries.append(("display", .object(display))) }
     if let context { entries.append(("context", context)) }
     return JSON.canonical(.object(entries))
@@ -199,5 +204,45 @@ public struct FakeRequest: Sendable {
 
   public static func resume(id: String? = nil) -> FakeRequest {
     FakeRequest(id: id, kind: .resume, subject: .object([("from", .string("lockdown"))]), requester: .object([("kind", .string("person"))]))
+  }
+
+  /// A card as core's `requestCard` writes it.
+  public static func card(
+    kindWord: String, title: String, lines: [(label: String?, text: String, tone: String, claim: Bool)],
+    input: JSONValue = .object([("kind", .string("none"))]), phoneApprovable: Bool = true
+  ) -> JSONValue {
+    .object([
+      ("v", .number("1")), ("kindWord", .string(kindWord)), ("title", .string(title)),
+      ("lines", .array(lines.map { line in
+        var entries: [(String, JSONValue)] = []
+        if let label = line.label { entries.append(("label", .string(label))) }
+        entries += [("text", .string(line.text)), ("tone", .string(line.tone)), ("claim", .bool(line.claim))]
+        return .object(entries)
+      })),
+      ("input", input), ("phoneApprovable", .bool(phoneApprovable)),
+    ])
+  }
+
+  /// A kind added on the Mac after this build: nothing but its card can be read.
+  public static func future(
+    id: String? = nil, input: JSONValue = .object([("kind", .string("none"))]), phoneApprovable: Bool = true
+  ) -> FakeRequest {
+    var request = FakeRequest(
+      id: id, kind: .setting,
+      subject: .object([("calendar", .string("Family")), ("with", .array([.string("sam@example.com")])), ("level", .string("edit"))]),
+      requester: agent(claudeApp, "Claude"), agentNote: "Sharing the family calendar so I can plan pick-ups.",
+      display: [client("Claude app", "remote"), ("aNewerKey", .bool(true))]
+    )
+    request.kindName = "calendar-share"
+    request.card = card(
+      kindWord: "Share", title: "Share a calendar",
+      lines: [
+        (nil, "Others will see every event in it.", "strong", false),
+        ("Calendar", "Family", "neutral", false),
+        ("With", "sam@example.com", "caution", true),
+      ],
+      input: input, phoneApprovable: phoneApprovable
+    )
+    return request
   }
 }

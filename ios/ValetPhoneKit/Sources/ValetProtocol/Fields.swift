@@ -58,14 +58,21 @@ public struct Fields {
   public let path: String
   private let entries: [String: JSONValue]
 
-  public init(_ value: JSONValue, path: String, required: [String], optional: [String] = []) throws {
+  /// `ignoringUnknown`: keys not listed are skipped rather than refused. Only for the parts of a
+  /// request a newer Mac may add to (the generic card's reading of the request, RequestCard).
+  public init(
+    _ value: JSONValue, path: String, required: [String], optional: [String] = [], ignoringUnknown: Bool = false
+  ) throws {
     guard let object = value.object else { throw SchemaError(path, "expected an object") }
     // Keys compare by UTF-16 code units, as JavaScript does: Swift's String == would take a
     // canonically equivalent spelling (a Kelvin sign for K) as the same key (red team 10).
     var map: [String: JSONValue] = [:]
     let allowed = Dictionary(uniqueKeysWithValues: (required + optional).map { (Array($0.utf16), $0) })
     for (key, item) in object {
-      guard let name = allowed[Array(key.utf16)] else { throw SchemaError(path, "unknown key \(key)") }
+      guard let name = allowed[Array(key.utf16)] else {
+        if ignoringUnknown { continue }
+        throw SchemaError(path, "unknown key \(key)")
+      }
       map[name] = item
     }
     for key in required where map[key] == nil { throw SchemaError(path, "missing \(key)") }
