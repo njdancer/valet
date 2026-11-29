@@ -5558,7 +5558,14 @@ export class AppService {
     return {
       name: (id) => this.adapter(id)?.definition.manifest.name ?? id,
       sideEffect: (id, tool) =>
-        this.adapter(id)?.definition.manifest.tools.find((t) => t.name === tool)?.sideEffect ?? 'read',
+        this.adapter(id)?.definition.manifest.tools.find((t) => t.name === tool)?.sideEffect ??
+        this.nativeDeclaration(id, tool)?.sideEffect ??
+        // Mail's tools are known even while Mail is off, so its past moves still read as writes.
+        (id === MAIL_ADAPTER_ID
+          ? mailTools({ drafts: true, organize: true }).find((t) => t.declaration.name === tool)?.declaration
+              .sideEffect
+          : undefined) ??
+        'read',
       fillSelector: (id, secret, field) => {
         const steps = this.adapter(id)?.definition.manifest.auth.steps ?? []
         return fillSelector(steps, secret, field)

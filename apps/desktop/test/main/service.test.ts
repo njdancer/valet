@@ -3712,6 +3712,22 @@ describe('remote access', () => {
       sender: 'ada@example.com',
       date: expect.any(String),
     })
+    // The call reads as a write, and an adapter filter of "mail" with a search for "move" finds the
+    // move. With the input not in memory (as after a restart), the trace says what the log kept.
+    const [run] = (await s.api.runs.list()).filter((r) => r.callId === 'c-move-1')
+    expect(run?.sideEffect).toBe('write')
+    const found = await s.api.audit.page({ category: 'tool-calls', adapterId: 'mail', search: 'move' })
+    expect(found.records.map((r) => r.event.type)).toContain('mail-moved')
+    const trace = await s.api.runs.trace('c-move-1')
+    expect(trace?.steps[0]).toMatchObject({ type: 'called', sideEffect: 'write' })
+    expect(trace?.input).toEqual([
+      {
+        kind: 'text',
+        text:
+          '(not kept: the app restarted since this call) The audit log keeps that it moved 1 message: ' +
+          'INBOX → Deleted Messages: 1.',
+      },
+    ])
     const seq = record?.seq as number
     expect(await s.api.mail.undoMove(seq)).toBe('done')
     expect(asked.at(-1)).toEqual({
