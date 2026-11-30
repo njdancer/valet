@@ -11,6 +11,7 @@ import { FAKE_ORIGIN, FakeToolContext, json, loadFixture } from './fake-context'
 const INPUTS: Readonly<Record<string, unknown>> = {
   search_products: { query: 'milk', specialsOnly: true },
   get_product: { stockcode: 88436 },
+  get_product_images: { stockcodes: [88436] },
   get_cart: {},
   add_to_cart: { stockcode: 88436, quantity: 2 },
   set_cart_quantity: { stockcode: 88436, quantity: 4 },
@@ -23,6 +24,9 @@ const INPUTS: Readonly<Record<string, unknown>> = {
 }
 
 function serveEverything(ctx: FakeToolContext): FakeToolContext {
+  // Pictures load in the page as <img> elements, not through page.fetch (images.ts).
+  ctx.evaluator = (_source, args) =>
+    (args as { names: string[] }).names.map(() => ({ problem: 'not-loaded' }))
   return ctx
     .on('POST', '/apis/ui/Search/products', json(loadFixture('search-milk.json')))
     .on('GET', '/apis/ui/product/detail/88436', json(loadFixture('product-detail-88436.json')))
@@ -54,7 +58,9 @@ for (const origin of [REAL_ORIGIN, FAKE_ORIGIN]) {
         await implementation.run(ctx, implementation.input.parse(INPUTS[declaration.name]))
 
         expect(ctx.blocked).toEqual([])
-        expect(ctx.fetches.length).toBeGreaterThan(0)
+        // The picture tool loads images in the page and makes no API call at all (images.ts).
+        if (declaration.name === 'get_product_images') expect(ctx.fetches).toEqual([])
+        else expect(ctx.fetches.length).toBeGreaterThan(0)
         expect(ctx.fetches.length).toBeLessThanOrEqual(manifest.limits.requestsPerRun)
         for (const fetch of ctx.fetches) {
           expect(new URL(fetch.url).origin).toBe(origin)

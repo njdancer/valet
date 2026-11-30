@@ -226,7 +226,7 @@ export function createManifest({
     schemaVersion: 1,
     id: 'woolworths',
     name: 'Woolworths',
-    version: '0.7.0',
+    version: '0.8.0',
     description: 'Search Woolworths (Australia) products and manage the online shopping cart.',
     home: `${origin}/`,
     // Opened in the person's own browser to check out: Valet never places orders.
@@ -329,6 +329,13 @@ export function createManifest({
         title: 'Get product details',
         description:
           'Full details for one product by stockcode: description, ingredients, allergens, nutrition per 100 g or mL, and category.',
+        sideEffect: 'read',
+      },
+      {
+        name: 'get_product_images',
+        title: 'Get product pictures',
+        description:
+          'Product pictures as data:image/jpeg;base64 URLs, for pages that cannot load remote images, such as an artifact: put one straight into an <img src>. The site’s image addresses (imageUrl) often can’t be fetched from an agent’s own sandbox. small is 120 px (the default, about 4,000 characters each), medium 260 px, large 1200 px; up to 30 small or medium in one call, or 3 large. They load the way the site’s own pages load pictures, so the pictures don’t count against the site’s request allowance. Does not need a login.',
         sideEffect: 'read',
       },
       {

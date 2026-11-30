@@ -55,7 +55,7 @@ function stepsIn(steps: readonly unknown[]): any[] {
 describe('the real manifest', () => {
   it('is the default export and points at the live site', () => {
     expect(realManifest.home).toBe('https://www.woolworths.com.au/')
-    expect(realManifest.version).toBe('0.7.0')
+    expect(realManifest.version).toBe('0.8.0')
     expect(manifestSchema.parse(realManifest)).toEqual(realManifest)
   })
 
@@ -439,6 +439,7 @@ describe('the tool declarations', () => {
     expect(sideEffects).toEqual({
       search_products: 'read',
       get_product: 'read',
+      get_product_images: 'read',
       get_cart: 'read',
       add_to_cart: 'write',
       set_cart_quantity: 'write',
