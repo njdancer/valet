@@ -90,7 +90,7 @@ test('approve the bundled Woolworths adapter in its review, back into setup', as
   const perms = control.getByTestId('setup-perms')
   await expect(perms).toContainText(/www\.woolworths\.test/)
   await expect(perms).toContainText(/auth\.woolworths\.test/)
-  await expect(perms).toContainText(/4 read only.*5 change things/)
+  await expect(perms).toContainText(/5 read only.*5 change things/)
   await expect(perms).not.toContainText('can’t be undone')
   await control.getByRole('link', { name: /^Review Woolworths .*…$/ }).click()
   const approve = control.getByRole('button', { name: /^Approve (Woolworths|\d)/ })
