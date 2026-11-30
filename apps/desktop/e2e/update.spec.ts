@@ -38,6 +38,7 @@ const TOOLS = [
   'woolworths_choose_pickup_time',
   'woolworths_get_cart',
   'woolworths_get_product',
+  'woolworths_get_product_images',
   'woolworths_list_pickup_times',
   'woolworths_remove_from_cart',
   'woolworths_search_products',

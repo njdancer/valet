@@ -127,6 +127,7 @@ test('approve in the review screen; the tools appear to MCP clients', async () =
       'woolworths_choose_pickup_time',
       'woolworths_get_cart',
       'woolworths_get_product',
+      'woolworths_get_product_images',
       'woolworths_list_pickup_times',
       'woolworths_remove_from_cart',
       'woolworths_search_products',
@@ -244,6 +245,43 @@ test('search_products returns catalogue items, with no login', async () => {
   const products = (found.structured as { products: { stockcode: number; name: string }[] }).products
   expect(products.length).toBeGreaterThan(0)
   expect(products.some((p) => /milk/i.test(p.name))).toBe(true)
+})
+
+test('get_product_images draws each picture in the tool page and answers JPEG data: URLs', async () => {
+  const found = await callTool(client, 'woolworths_search_products', { query: 'milk' })
+  expect(found.isError, found.text).toBe(false)
+  const codes = (found.structured as { products: { stockcode: number }[] }).products
+    .slice(0, 2)
+    .map((p) => p.stockcode)
+  expect(codes).toHaveLength(2)
+  // 999999 is in no catalogue: the fake answers its picture 404, as the image host does.
+  for (const size of ['small', 'medium'] as const) {
+    const pictures = await callTool(client, 'woolworths_get_product_images', {
+      stockcodes: [...codes, 999999],
+      size,
+    })
+    results.push(pictures.raw)
+    expect(pictures.isError, pictures.text).toBe(false)
+    const { images } = pictures.structured as {
+      images: {
+        stockcode: number
+        dataUrl: string | null
+        width: number
+        bytes: number
+        problem: string | null
+      }[]
+    }
+    expect(images.map((i) => i.stockcode)).toEqual([...codes, 999999])
+    const pixels = size === 'small' ? 120 : 260
+    for (const image of images.slice(0, 2)) {
+      expect(image.problem).toBeNull()
+      expect(image.width).toBe(pixels)
+      const jpeg = Buffer.from((image.dataUrl ?? '').replace(/^data:image\/jpeg;base64,/, ''), 'base64')
+      expect([...jpeg.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff])
+      expect(jpeg.length).toBe(image.bytes)
+    }
+    expect(images[2]).toMatchObject({ dataUrl: null, problem: 'not-loaded' })
+  }
 })
 
 let stockcode = 0

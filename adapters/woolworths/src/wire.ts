@@ -114,7 +114,7 @@ export const trolleyWire = z.object({
   RestrictedBySellerDeliverabilityItems: unconfirmedBucket,
   BundleItems: unconfirmedBucket,
   Totals: z.object({ SubTotal: z.number(), TotalSavings: z.number() }),
-  /** Units across the lines; a line sold by weight counts its kilograms, so not always whole. */
+  /** Units across the lines. Live (2026-11-29), a 200 g line sold by weight counted as 1. */
   TotalTrolleyItemQuantity: z.number(),
   TrolleyItemCount: z.number().int(),
   Errors: z.array(z.object({ Message: z.string().nullish() })).nullish(),

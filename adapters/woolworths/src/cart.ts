@@ -127,7 +127,7 @@ export const cartSchema = z.object({
   totalQuantity: z
     .number()
     .describe(
-      'Units across all products, set-aside lines included. A product sold by weight counts its kilograms.',
+      'Units across all products, set-aside lines included, as the site counts them. Live, a line sold by weight counted as 1, whatever its grams.',
     ),
   /** The site's own notes about the cart, e.g. a minimum spend, then the adapter's. */
   notices: z

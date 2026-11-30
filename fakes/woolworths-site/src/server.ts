@@ -24,6 +24,7 @@ import {
   serializeCookie,
   type TlsOptions,
 } from './http'
+import { IMAGE_PATH, type ImageSize, productJpeg } from './images'
 import { LoginBroker } from './logins'
 import {
   checkoutPage,
@@ -480,6 +481,26 @@ export async function startFakeWoolworths(options: FakeWoolworthsOptions = {}): 
   const site = (exchange: Exchange): Sent => {
     const { method, path } = exchange
     const loggedIn = exchange.visitor.username !== null
+    // The product pictures the live site serves from its image host, served here from the site's
+    // own host: the adapter's picture tool loads them from the page's origin off the live site.
+    const picture = method === 'GET' ? IMAGE_PATH.exec(path) : null
+    if (picture !== null) {
+      const product = findProduct(Number(picture[2]))
+      if (product === null) {
+        exchange.response.writeHead(404, { 'content-type': 'text/plain' }).end('Not Found')
+        return 'sent'
+      }
+      const bytes = productJpeg(picture[1] as ImageSize)
+      exchange.response
+        .writeHead(200, {
+          'content-type': 'image/jpeg',
+          'content-length': String(bytes.length),
+          'access-control-allow-origin': '*',
+          'cache-control': 'max-age=86400',
+        })
+        .end(bytes)
+      return 'sent'
+    }
     if (method === 'GET' && path === '/') {
       const specials = catalogue.filter((product) => product.IsOnSpecial && product.IsAvailable).slice(0, 8)
       return html(exchange, 200, homePage(page(exchange), specials))

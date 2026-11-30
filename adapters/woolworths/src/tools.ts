@@ -4,6 +4,7 @@
 
 import type { ToolImplementation } from '@valet/core'
 import { addToCart, getCart, removeFromCart, setCartQuantity, updateCart } from './cart'
+import { getProductImages } from './images'
 import { choosePickupTime, listPickupTimes } from './pickup'
 import { getProduct, searchProducts } from './products'
 import { applyStore, findStores } from './stores'
@@ -11,6 +12,7 @@ import { applyStore, findStores } from './stores'
 export const tools: Readonly<Record<string, ToolImplementation>> = {
   search_products: searchProducts,
   get_product: getProduct,
+  get_product_images: getProductImages,
   get_cart: getCart,
   add_to_cart: addToCart,
   set_cart_quantity: setCartQuantity,

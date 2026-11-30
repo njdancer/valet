@@ -90,7 +90,7 @@ test('approve the bundled Woolworths adapter in its review, back into setup', as
   const perms = control.getByTestId('setup-perms')
   await expect(perms).toContainText(/www\.woolworths\.test/)
   await expect(perms).toContainText(/auth\.woolworths\.test/)
-  await expect(perms).toContainText(/4 read only.*5 change things/)
+  await expect(perms).toContainText(/5 read only.*5 change things/)
   await expect(perms).not.toContainText('can’t be undone')
   await control.getByRole('link', { name: /^Review Woolworths .*…$/ }).click()
   const approve = control.getByRole('button', { name: /^Approve (Woolworths|\d)/ })
@@ -219,6 +219,7 @@ test('Claude Code’s token lists the six namespaced tools with manifest-derived
     'woolworths_choose_pickup_time',
     'woolworths_get_cart',
     'woolworths_get_product',
+    'woolworths_get_product_images',
     'woolworths_list_pickup_times',
     'woolworths_remove_from_cart',
     'woolworths_search_products',
@@ -228,6 +229,7 @@ test('Claude Code’s token lists the six namespaced tools with manifest-derived
   for (const read of [
     'woolworths_get_cart',
     'woolworths_get_product',
+    'woolworths_get_product_images',
     'woolworths_list_pickup_times',
     'woolworths_search_products',
   ]) {

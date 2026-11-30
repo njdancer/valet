@@ -32,6 +32,7 @@ Woolworths JSON never reaches the client.
 | -------------------- | ----------- | ------ | ---------------------------------------------------------------- |
 | `search_products`    | read        | no     | `POST /apis/ui/Search/products`                                  |
 | `get_product`        | read        | no     | `GET /apis/ui/product/detail/:stockcode`                         |
+| `get_product_images` | read        | no     | none: pictures load in the page as `<img>` from the image host   |
 | `get_cart`           | read        | ensure | `GET /apis/ui/Trolley`                                           |
 | `add_to_cart`        | write       | ensure | `GET /apis/ui/Trolley`, `GET …/products`, `POST …/update`        |
 | `set_cart_quantity`  | write       | ensure | `GET /apis/ui/products/:stockcodes`, `POST …/update`             |
@@ -67,6 +68,19 @@ cupPrice, wasPrice, onSpecial, available, imageUrl }] }`. `wasPrice` is set only
   plain text), `ingredients`, `allergens { contains, mayBePresent, statement }`, `dietary`,
   `healthStarRating`, `countryOfOrigin`, `category { department, aisle }` and `nutrition
 { servingSize, servingsPerPack, per100: [{ nutrient, amount }] }` (null when there's no panel).
+- **`get_product_images { stockcodes, size = "small" }`** returns `{ size, images: [{ stockcode,
+dataUrl, width, height, bytes, problem }] }`, one per stockcode in order: each picture as a
+  `data:image/jpeg;base64,…` URL, for pages that can't load remote images (an artifact allows only
+  `data:` and `blob:` images) and agents whose sandbox can't reach the image host (valet-feedback#42).
+  `small` is 120 px, `medium` 260 px, `large` 1200 px, the site's own sizes (live, 2026-11-30);
+  up to 30 small or medium or 3 large per call, each stockcode once. The tool makes no API call:
+  it evaluates a script in the tool page that loads `/content/wowproductimages/<size>/<stockcode
+padded to 6 digits>.jpg` from `cdn0.woolworths.media` (already on the egress list; the page's own
+  origin off the live site) as a CORS `<img>`, draws it on a canvas and encodes it again as JPEG.
+  The browser driver counts such loads as page assets, so they are neither paced nor counted against
+  the hourly request budget, like the pictures any product page shows. The adapter passes only a
+  JPEG `data:` URL within the size asked; anything else, and a picture that won't load (a stockcode
+  with no image), is `problem: "not-loaded"`.
 - **`get_cart {}`** returns `{ items, unavailable, subtotal, savings, itemCount, totalQuantity,
 notices }`. Each item is `{ stockcode, name, quantity, soldBy, grams, price, lineTotal, available }`
   (`quantity` in kilograms and `grams` set for a weighed line); an

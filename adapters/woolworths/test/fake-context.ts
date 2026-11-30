@@ -94,6 +94,9 @@ export class FakeToolContext implements ToolContext {
   readonly controller = new AbortController()
   readonly signal = this.controller.signal
   ensureResult: EnsureResult = { status: 'ok' }
+  /** What page.evaluate answers; unset, evaluate fails the test. Calls are kept in `evaluated`. */
+  evaluator: ((source: string, args: unknown) => unknown) | undefined
+  readonly evaluated: { readonly source: string; readonly args: unknown }[] = []
   private readonly routes = new Map<string, Responder>()
 
   constructor(readonly manifest: AdapterManifest = createManifest({ origin: FAKE_ORIGIN })) {
@@ -149,7 +152,12 @@ export class FakeToolContext implements ToolContext {
     click: async () => unused('click'),
     fill: async () => unused('fill'),
     extract: async () => unused('extract'),
-    evaluate: async () => unused('evaluate'),
+    evaluate: async (source: string, args?: unknown) => {
+      if (this.evaluator === undefined) return unused('evaluate')
+      this.evaluated.push({ source, args })
+      this.events.push('evaluate')
+      return this.evaluator(source, args)
+    },
   }
 }
 
