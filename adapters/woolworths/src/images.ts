@@ -58,7 +58,7 @@ const imageSchema = z.object({
   height: z.number().int().nullable().describe('In pixels.'),
   bytes: z.number().int().nullable().describe('Size of the JPEG itself, before base64.'),
   problem: z
-    .enum(['not-loaded'])
+    .literal('not-loaded')
     .nullable()
     .describe(
       '"not-loaded": the site has no picture under this stockcode, or it would not load. Null when dataUrl is set.',
