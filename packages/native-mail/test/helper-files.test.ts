@@ -76,6 +76,27 @@ describe('HelperMailFiles', () => {
     )
   })
 
+  it('is not answering when the helper is set up but its socket refuses or closes (it is restarting)', async () => {
+    const socket = (event: 'error' | 'close') => ({
+      write: () => undefined,
+      destroy: () => undefined,
+      on(name: string, listener: (arg?: unknown) => void) {
+        if (name === event) setTimeout(() => listener(new Error('ECONNREFUSED')), 0)
+        return this
+      },
+    })
+    const lstat = async () => ({ isSocket: () => true, uid: 501 })
+    for (const event of ['error', 'close'] as const) {
+      const files = new HelperMailFiles({
+        socketPath: join(dir, 'stale.sock'),
+        uid: 501,
+        lstat: lstat as never,
+        connect: () => socket(event) as never,
+      })
+      await expect(files.library()).rejects.toEqual(new MailFilesError('not-answering'))
+    }
+  })
+
   it('refuses a socket another user owns', async () => {
     const path = await serve(() => '{"library":"V10"}\n')
     const files = new HelperMailFiles({ socketPath: path, uid: 12345 })

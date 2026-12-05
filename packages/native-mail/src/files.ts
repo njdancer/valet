@@ -11,7 +11,14 @@ export type MailValue = string | number | null
 export type MailRow = Readonly<Record<string, MailValue>>
 export type MailDb = 'envelope' | 'accounts'
 
-export type MailFilesFailure = 'invalid' | 'not-found' | 'unavailable' | 'too-large'
+export type MailFilesFailure =
+  | 'invalid'
+  | 'not-found'
+  /** No reader is set up, or it says it can't read (no Full Disk Access): the person fixes it. */
+  | 'unavailable'
+  /** The reader is set up but didn't answer: it is starting or restarting. Try again shortly. */
+  | 'not-answering'
+  | 'too-large'
 
 export class MailFilesError extends Error {
   constructor(readonly code: MailFilesFailure) {
@@ -204,11 +211,11 @@ export class ReaderSocket {
         if (outcome instanceof MailFilesError) reject(outcome)
         else resolvePromise(outcome)
       }
-      const timer = setTimeout(() => finish(new MailFilesError('unavailable')), this.#timeoutMs)
+      const timer = setTimeout(() => finish(new MailFilesError('not-answering')), this.#timeoutMs)
       try {
         socket = this.#connect(this.#socketPath)
       } catch {
-        finish(new MailFilesError('unavailable'))
+        finish(new MailFilesError('not-answering'))
         return
       }
       socket.on('connect', () => socket?.write(line))
@@ -221,10 +228,10 @@ export class ReaderSocket {
         chunks.push(part)
         if (newline >= 0) finish(Buffer.concat(chunks))
       })
-      socket.on('error', () => finish(new MailFilesError('unavailable')))
+      socket.on('error', () => finish(new MailFilesError('not-answering')))
       socket.on('close', () => {
         if (chunks.length > 0) finish(Buffer.concat(chunks))
-        else finish(new MailFilesError('unavailable'))
+        else finish(new MailFilesError('not-answering'))
       })
     })
   }

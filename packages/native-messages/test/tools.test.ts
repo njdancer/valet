@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DirectMessagesFiles } from '../src/direct-files'
-import type { MessagesFiles } from '../src/files'
+import { type MessagesFiles, MessagesFilesError } from '../src/files'
 import { MessagesStore } from '../src/store'
 import { callMessagesTool, MESSAGES_DATA_NOTE, messagesOutputs, messagesTools } from '../src/tools'
 import { ADA, BANK, buildFixture, GROUP, PHOTO, SECRET_CHAT } from './fixture'
@@ -101,6 +101,22 @@ describe('Messages tools', () => {
       if (result.status === 'ok')
         expect(messagesOutputs.attachment.safeParse(result.output).success).toBe(true)
     }
+  })
+
+  it('asks to try again, not the person, while the reader restarts (feedback #43)', async () => {
+    const restarting: MessagesFiles = {
+      info: async () => {
+        throw new MessagesFilesError('not-answering')
+      },
+      query: async () => [],
+      file: async () => Buffer.alloc(0),
+    }
+    const store = new MessagesStore(restarting, { hidden: () => new Set(), hideCodes: () => true })
+    expect(await callMessagesTool({ store }, 'chats', {})).toEqual({
+      status: 'failed',
+      stage: 'tool-run',
+      errorClass: 'unavailable',
+    })
   })
 
   it('asks the person when the reader can’t read Messages', async () => {

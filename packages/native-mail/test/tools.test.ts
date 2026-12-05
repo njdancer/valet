@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DirectMailFiles } from '../src/direct-files'
 import type { DraftRequest } from '../src/drafts'
+import { MailFilesError } from '../src/files'
 import { MailStore } from '../src/store'
 import {
   callMailTool,
@@ -182,6 +183,29 @@ describe('mail tools', () => {
     const { deps: off } = deps({ draftsEnabled: () => false })
     expect(await callMailTool(off, 'create_draft', { to: ['a@b.c'], body: 'x' })).toMatchObject({
       errorClass: 'not-found',
+    })
+  })
+
+  it('asks to try again, not the person, while the reader restarts (feedback #43)', async () => {
+    const store = new MailStore(
+      {
+        library: async () => {
+          throw new MailFilesError('not-answering')
+        },
+        query: async () => {
+          throw new MailFilesError('not-answering')
+        },
+        file: async () => Buffer.alloc(0),
+        list: async () => [],
+        spotlight: async () => [],
+      } as never,
+      { allowedAccounts: () => new Set([ALLOWED]) },
+    )
+    const { deps: d } = deps({ store })
+    expect(await callMailTool(d, 'search', {})).toEqual({
+      status: 'failed',
+      stage: 'tool-run',
+      errorClass: 'unavailable',
     })
   })
 

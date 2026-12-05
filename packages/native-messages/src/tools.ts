@@ -272,6 +272,9 @@ function storeFailure(error: unknown): MessagesToolResult {
       case 'unavailable':
         // The reader isn't set up, running or allowed Full Disk Access: the person fixes it in Valet.
         return { status: 'needsUser', reason: 'other' }
+      case 'not-answering':
+        // The reader is restarting: nobody needs to act.
+        return fail('tool-run', 'unavailable')
       case 'unsupported':
         return fail('tool-run', 'unsupported')
       case 'not-found':

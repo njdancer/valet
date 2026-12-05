@@ -21,6 +21,8 @@ import {
 export type MailStoreFailure =
   /** The helper isn't installed or running, or has no Full Disk Access, or Mail has no library. */
   | 'unavailable'
+  /** The helper is set up but didn't answer, as while it restarts: try again shortly. */
+  | 'not-answering'
   /** Mail's index isn't laid out the way this version of Valet reads it. */
   | 'unsupported'
   /** No such message in an account the person allowed. */
@@ -275,6 +277,7 @@ export class MailStore {
       if (error instanceof MailStoreError) throw error
       if (error instanceof MailFilesError) {
         if (error.code === 'invalid') throw new MailStoreError('unsupported')
+        if (error.code === 'not-answering') throw new MailStoreError('not-answering')
         throw new MailStoreError('unavailable')
       }
       throw error
@@ -655,7 +658,11 @@ export class MailStore {
         }
       } catch (error) {
         if (error instanceof MailStoreError) throw error
-        if (error instanceof MailFilesError && error.code === 'unavailable') throw error
+        if (
+          error instanceof MailFilesError &&
+          (error.code === 'unavailable' || error.code === 'not-answering')
+        )
+          throw error
       }
       out.push(preview === null ? message : { ...message, preview })
     }
@@ -950,7 +957,11 @@ export class MailStore {
           return await this.files.file(`${dir}/${section.name}/${pick.name}`)
         } catch (error) {
           if (error instanceof MailFilesError && error.code === 'too-large') return 'too-large'
-          if (error instanceof MailFilesError && error.code === 'unavailable') throw error
+          if (
+            error instanceof MailFilesError &&
+            (error.code === 'unavailable' || error.code === 'not-answering')
+          )
+            throw error
           return null
         }
       }

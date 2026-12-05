@@ -21,6 +21,8 @@ import { type MessagesFiles, MessagesFilesError, type MessagesRow, type Messages
 export type MessagesStoreFailure =
   /** The helper isn't installed or running, has no Full Disk Access, or Messages has no database. */
   | 'unavailable'
+  /** The helper is set up but didn't answer, as while it restarts: try again shortly. */
+  | 'not-answering'
   /** chat.db isn't laid out the way this version of Valet reads it. */
   | 'unsupported'
   /** No such conversation, message or attachment the person lets agents see. */
@@ -297,6 +299,8 @@ export class MessagesStore {
         // A statement this store wrote was refused: the layout moved under it.
         throw new MessagesStoreError('unsupported')
       }
+      if (error instanceof MessagesFilesError && error.code === 'not-answering')
+        throw new MessagesStoreError('not-answering')
       throw new MessagesStoreError('unavailable')
     }
   }
@@ -307,7 +311,9 @@ export class MessagesStore {
     let info: Awaited<ReturnType<MessagesFiles['info']>>
     try {
       info = await this.files.info()
-    } catch {
+    } catch (error) {
+      if (error instanceof MessagesFilesError && error.code === 'not-answering')
+        throw new MessagesStoreError('not-answering')
       throw new MessagesStoreError('unavailable')
     }
     if (!info.chat) throw new MessagesStoreError('unavailable')
