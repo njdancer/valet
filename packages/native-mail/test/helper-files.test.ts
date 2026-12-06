@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer, type Server } from 'node:net'
+import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -74,6 +74,34 @@ describe('HelperMailFiles', () => {
     await expect(new HelperMailFiles({ socketPath: path }).library()).rejects.toEqual(
       new MailFilesError('unavailable'),
     )
+  })
+
+  it('says no-answer, not unavailable, when the helper is there but stalls or hangs up', async () => {
+    const open: Socket[] = []
+    const listen = async (name: string, onSocket: (socket: Socket) => void): Promise<Server> => {
+      const made = createServer((socket) => {
+        open.push(socket)
+        onSocket(socket)
+      })
+      await new Promise<void>((resolve) => made.listen(join(dir, name), resolve))
+      return made
+    }
+    // Reads the request and never answers, as a stalled helper does; then one that hangs up.
+    const stalled = await listen('stalled.sock', () => {})
+    const hangsUp = await listen('hangs-up.sock', (socket) => socket.end())
+    try {
+      await expect(
+        new HelperMailFiles({ socketPath: join(dir, 'stalled.sock'), timeoutMs: 50 }).library(),
+      ).rejects.toEqual(new MailFilesError('no-answer'))
+      await expect(new HelperMailFiles({ socketPath: join(dir, 'hangs-up.sock') }).library()).rejects.toEqual(
+        new MailFilesError('no-answer'),
+      )
+    } finally {
+      for (const socket of open) socket.destroy()
+      await Promise.all(
+        [stalled, hangsUp].map((s) => new Promise<void>((resolve) => s.close(() => resolve()))),
+      )
+    }
   })
 
   it('refuses a socket another user owns', async () => {

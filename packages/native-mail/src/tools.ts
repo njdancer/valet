@@ -445,6 +445,9 @@ function storeFailure(error: unknown): MailToolResult {
         return fail('tool-run', 'unsupported')
       case 'not-found':
         return fail('tool-input', 'not-found')
+      case 'no-answer':
+        // The reader is there but stalled: nothing waits for the person, so don't say it does.
+        return fail('tool-run', 'unavailable')
     }
   }
   return fail('tool-run', 'internal')

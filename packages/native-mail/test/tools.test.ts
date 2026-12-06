@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DirectMailFiles } from '../src/direct-files'
 import type { DraftRequest } from '../src/drafts'
+import { type MailFiles, MailFilesError } from '../src/files'
 import { MailStore } from '../src/store'
 import {
   callMailTool,
@@ -194,5 +195,32 @@ describe('mail tools', () => {
     )
     const { deps: d } = deps({ store })
     expect(await callMailTool(d, 'search', {})).toEqual({ status: 'needsUser', reason: 'other' })
+  })
+
+  it('fails, without saying the person must act, when the reader stalls', async () => {
+    const stalled: MailFiles = {
+      library: async () => {
+        throw new MailFilesError('no-answer')
+      },
+      query: async () => {
+        throw new MailFilesError('no-answer')
+      },
+      file: async () => {
+        throw new MailFilesError('no-answer')
+      },
+      list: async () => {
+        throw new MailFilesError('no-answer')
+      },
+      spotlight: async () => {
+        throw new MailFilesError('no-answer')
+      },
+    }
+    const store = new MailStore(stalled, { allowedAccounts: () => new Set([ALLOWED]) })
+    const { deps: d } = deps({ store })
+    expect(await callMailTool(d, 'search', {})).toEqual({
+      status: 'failed',
+      stage: 'tool-run',
+      errorClass: 'unavailable',
+    })
   })
 })
