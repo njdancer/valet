@@ -25,6 +25,8 @@ export type MailStoreFailure =
   | 'unsupported'
   /** No such message in an account the person allowed. */
   | 'not-found'
+  /** The reader is running but didn't answer in time: nothing for the person to do, try again. */
+  | 'no-answer'
 
 interface AccountName {
   readonly name: string | null
@@ -275,6 +277,7 @@ export class MailStore {
       if (error instanceof MailStoreError) throw error
       if (error instanceof MailFilesError) {
         if (error.code === 'invalid') throw new MailStoreError('unsupported')
+        if (error.code === 'no-answer') throw new MailStoreError('no-answer')
         throw new MailStoreError('unavailable')
       }
       throw error
@@ -655,7 +658,8 @@ export class MailStore {
         }
       } catch (error) {
         if (error instanceof MailStoreError) throw error
-        if (error instanceof MailFilesError && error.code === 'unavailable') throw error
+        if (error instanceof MailFilesError && (error.code === 'unavailable' || error.code === 'no-answer'))
+          throw error
       }
       out.push(preview === null ? message : { ...message, preview })
     }
@@ -950,7 +954,8 @@ export class MailStore {
           return await this.files.file(`${dir}/${section.name}/${pick.name}`)
         } catch (error) {
           if (error instanceof MailFilesError && error.code === 'too-large') return 'too-large'
-          if (error instanceof MailFilesError && error.code === 'unavailable') throw error
+          if (error instanceof MailFilesError && (error.code === 'unavailable' || error.code === 'no-answer'))
+            throw error
           return null
         }
       }
