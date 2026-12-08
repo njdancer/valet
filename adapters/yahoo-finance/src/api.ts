@@ -2,8 +2,9 @@
 // the browser sends them as the site's own pages do. Every failure leaves as a ValetError with no
 // page text in it.
 
-import { type FetchResult, httpsOriginOf, type ToolContext, urlOn, ValetError } from '@valet/core'
-import { apiOriginFor, REAL_ORIGIN, siteUrl } from './origins'
+import { type FetchResult, type ToolContext, urlOn, ValetError } from '@valet/core'
+import { passConsent } from './consent'
+import { apiOriginFor, siteOrigin } from './origins'
 
 export async function getApi(
   ctx: ToolContext,
@@ -11,7 +12,8 @@ export async function getApi(
   query: Record<string, string>,
 ): Promise<unknown> {
   if (ctx.signal.aborted) throw new ValetError('tool-run', 'aborted')
-  const url = urlOn(apiOriginFor(httpsOriginOf(siteUrl(ctx, '/')) ?? REAL_ORIGIN), path, query)
+  await passConsent(ctx)
+  const url = urlOn(apiOriginFor(siteOrigin(ctx)), path, query)
   let response: FetchResult
   try {
     response = await ctx.page.fetch(url, { headers: { accept: 'application/json' } })

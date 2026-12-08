@@ -2281,13 +2281,22 @@ describe('pacing the tool partition’s navigations (D55)', () => {
         })
       },
     })
-    return { platform, driver, waits, open, release: () => release() }
+    // Opening the tool page waits once, for home; the tests below start from an open page.
+    const toolPage = async () => {
+      const opening = driver.toolPage()
+      await flush()
+      release()
+      const page = await opening
+      waits.length = 0
+      return page
+    }
+    return { platform, driver, waits, open, release: () => release(), toolPage }
   }
   const nav = (url: string, id: number) => ({ url, method: 'GET', resourceType: 'mainFrame', id })
 
   it('holds a navigation the page starts until the budget lets it go', async () => {
-    const { platform, driver, waits, release } = paced()
-    await driver.toolPage()
+    const { platform, waits, release, toolPage } = paced()
+    await toolPage()
     const filter = platform.session(TOOL).filter!
     const decision = filter(nav('https://www.example.com/shop', 1))
     expect(decision).toBeInstanceOf(Promise)
@@ -2298,8 +2307,8 @@ describe('pacing the tool partition’s navigations (D55)', () => {
   })
 
   it('counts a server redirect chain as one navigation, and paces nothing else', async () => {
-    const { platform, driver, waits } = paced()
-    await driver.toolPage()
+    const { platform, waits, toolPage } = paced()
+    await toolPage()
     const filter = platform.session(TOOL).filter!
     void filter(nav('https://www.example.com/a', 7))
     expect(filter(nav('https://login.example.com/b', 7))).toBe(true)
@@ -2311,8 +2320,8 @@ describe('pacing the tool partition’s navigations (D55)', () => {
   })
 
   it('does not pace again what the runtime already paced: tool code’s goto, and a tool click’s navigation', async () => {
-    const { platform, driver, waits } = paced()
-    const page = await driver.toolPage()
+    const { platform, waits, toolPage } = paced()
+    const page = await toolPage()
     const filter = platform.session(TOOL).filter!
     const surface = platform.surfaces.find((s) => s.partition === TOOL)!
     const load = surface.onLoad
@@ -2334,16 +2343,57 @@ describe('pacing the tool partition’s navigations (D55)', () => {
   it('cancels a navigation whose wait was refused, or whose breaker opened while it waited', async () => {
     const { platform } = browserLike()
     const driver = new ElectronSessionDriver(platform, OPTIONS)
-    driver.watchSite({ refused: () => {}, held: () => false, pace: () => Promise.reject(new Error('open')) })
+    let refuse = false
+    driver.watchSite({
+      refused: () => {},
+      held: () => false,
+      pace: () => (refuse ? Promise.reject(new Error('open')) : Promise.resolve()),
+    })
     await driver.toolPage()
+    refuse = true
     expect(await platform.session(TOOL).filter!(nav('https://www.example.com/x', 30))).toBe(false)
 
     const later = paced()
-    await later.driver.toolPage()
+    await later.toolPage()
     const decision = later.platform.session(TOOL).filter!(nav('https://www.example.com/y', 31))
     await flush()
     later.open.value = true
     later.release()
     expect(await decision).toBe(false)
+  })
+  it('waits the site’s gap before opening home, each time it opens a fresh window', async () => {
+    const { platform, driver, waits, release } = paced()
+    const surfaces = () => platform.surfaces.filter((s) => s.partition === TOOL)
+    const opening = driver.toolPage()
+    await flush()
+    expect(waits).toEqual(['pace'])
+    expect(surfaces().every((s) => s.loads.length === 0)).toBe(true)
+    release()
+    await opening
+    expect(surfaces().at(-1)?.loads).toEqual([OPTIONS.home])
+    // The same window again: nothing to open, nothing to wait for.
+    await driver.toolPage()
+    expect(waits).toEqual(['pace'])
+    // A fresh window after the last one closed (a failed call) waits again.
+    surfaces().at(-1)?.destroy()
+    const again = driver.toolPage()
+    await flush()
+    expect(waits).toEqual(['pace', 'pace'])
+    release()
+    await again
+  })
+
+  it('opens nothing when the wait for home is refused', async () => {
+    const { platform } = browserLike()
+    const driver = new ElectronSessionDriver(platform, OPTIONS)
+    driver.watchSite({
+      refused: () => {},
+      held: () => false,
+      pace: () => Promise.reject(new ValetError('tool-run', 'rate-limited')),
+    })
+    await expect(driver.toolPage()).rejects.toMatchObject({ stage: 'tool-run', errorClass: 'rate-limited' })
+    expect(platform.surfaces.filter((s) => s.partition === TOOL).every((s) => s.loads.length === 0)).toBe(
+      true,
+    )
   })
 })
