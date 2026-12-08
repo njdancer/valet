@@ -28,6 +28,14 @@ import {
   type ServerOptions,
 } from './server'
 import { SKILLS_EXTENSION, SKILLS_TTL_MS, type Skill, servedSkills, skillEntry, TEST_SKILL } from './skills'
+import {
+  TASK_AFTER_MS,
+  TASKS_EXTENSION,
+  type TaskState,
+  TaskStore,
+  type WaitingRequests,
+  wantsTasks,
+} from './tasks'
 import type { ClientTransport, ToolCaller } from './tool-caller'
 import type { HandlerExtra, ToolHost } from './tool-host'
 import { planTools, type ToolPlan } from './tool-names'
@@ -51,6 +59,8 @@ export interface ModernEndpointOptions {
   readonly skills?: readonly Skill[]
   readonly maxBodyBytes: number
   readonly now?: () => number
+  /** How long a call runs before a client that takes tasks gets one. TASK_AFTER_MS by default. */
+  readonly taskAfterMs?: number
   /** Called when a client is first seen, or seen again after RECENT_CLIENT_MS. Must not throw. */
   readonly onClientsChanged?: () => void
 }
@@ -187,12 +197,64 @@ function webHeaders(req: IncomingMessage): Headers {
   return headers
 }
 
+/** A request for the person must have been made by the call to count as its own. */
+const ASKED_SLACK_MS = 1_000
+
+/** The tools/call handler's context, as far as tasks use it. */
+interface TaskableContext {
+  readonly mcpReq: {
+    readonly envelope?: unknown
+    readonly signal: AbortSignal
+    readonly notify: (notification: unknown) => Promise<void>
+  }
+}
+
+const TaskParams = z.object({ taskId: z.string().max(64) }).passthrough()
+
+/** tasks/get, tasks/update and tasks/cancel, for the tasks of the client this server serves. */
+function registerTaskMethods(server: McpServer, identity: ClientIdentity, store: TaskStore): void {
+  const low = server.server as unknown as {
+    setRequestHandler(
+      method: string,
+      schemas: { params: z.ZodType },
+      handler: (params: { taskId: string }, ctx: TaskableContext) => unknown,
+    ): void
+  }
+  const declared = (ctx: TaskableContext): void => {
+    if (!wantsTasks(ctx.mcpReq.envelope))
+      throw new ProtocolError(MISSING_CAPABILITY, 'The tasks extension was not declared on this request')
+  }
+  const unknown = (): never => {
+    throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unknown or expired task')
+  }
+  low.setRequestHandler('tasks/get', { params: TaskParams }, async (params, ctx) => {
+    declared(ctx)
+    const state: TaskState | null = await store.get(identity, params.taskId)
+    return state ?? unknown()
+  })
+  low.setRequestHandler('tasks/update', { params: TaskParams }, async (params, ctx) => {
+    declared(ctx)
+    // Valet's tasks never ask the client for input, so there is nothing to take.
+    if ((await store.get(identity, params.taskId)) === null) unknown()
+    return {}
+  })
+  low.setRequestHandler('tasks/cancel', { params: TaskParams }, async (params, ctx) => {
+    declared(ctx)
+    if (!(await store.cancel(identity, params.taskId))) unknown()
+    return {}
+  })
+}
+
+/** MCP's Missing Required Client Capability error. */
+const MISSING_CAPABILITY = -32021
+
 export function createModernEndpoint(options: ModernEndpointOptions): ModernEndpoint {
   const now = options.now ?? Date.now
   const callers = new WeakMap<Request, Caller>()
   const plans = new Map<string, ToolPlan>()
   const running = new Set<Running>()
   const seen = new Map<string, RecentClient>()
+  const taskStore = new TaskStore(now)
   const listeners = new Map<
     string,
     Set<{ readonly identity: ClientIdentity; readonly res: ServerResponse }>
@@ -215,7 +277,11 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
     const server = new McpServer(
       { name: options.info.name, version: options.info.version },
       {
-        capabilities: { tools: { listChanged: true }, resources: {}, extensions: { [SKILLS_EXTENSION]: {} } },
+        capabilities: {
+          tools: { listChanged: true },
+          resources: {},
+          extensions: { [SKILLS_EXTENSION]: {}, [TASKS_EXTENSION]: {} },
+        },
         instructions: SERVER_INSTRUCTIONS,
       },
     )
@@ -237,22 +303,113 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
     const handlers = sdkHandlers(server)
     const sdkCall = handlers?.get('tools/call')
     if (handlers !== null && sdkCall !== undefined) {
+      /** The SDK's answer to one tools/call, with any refusal recorded before it is sent. */
+      const plain = async (request: unknown, handlerCtx: object): Promise<unknown> => {
+        let result: unknown
+        try {
+          result = await sdkCall(request, handlerCtx)
+        } catch (error) {
+          // SDK v2 answers an unknown tool with a protocol error rather than an error result.
+          if (!ran.has(handlerCtx))
+            await recordRefusal(options.caller, tools, request, clientName(), serverOptions)
+          throw error
+        }
+        if (isErrorResult(result) && !ran.has(handlerCtx))
+          await recordRefusal(options.caller, tools, request, clientName(), serverOptions)
+        return result
+      }
+
+      /** The requests for the person a valet_request_* call left waiting, if any. */
+      const waitingFor = async (
+        request: unknown,
+        startedAt: number,
+        result: unknown,
+      ): Promise<WaitingRequests | undefined> => {
+        const name = (request as { params?: { name?: unknown } } | null)?.params?.name
+        const writer = serverOptions.admin?.writer
+        if (writer === undefined || typeof name !== 'string' || !name.startsWith('valet_request_'))
+          return undefined
+        if (isErrorResult(result)) return undefined
+        const identity = caller.identity
+        const views = await writer.approvals(identity, null).catch(() => [])
+        const refs = views
+          .filter(
+            (view) => view.state === 'waiting' && Date.parse(view.askedAt) >= startedAt - ASKED_SLACK_MS,
+          )
+          .map((view) => view.ref)
+        if (refs.length === 0) return undefined
+        return {
+          refs,
+          read: async (ref) => (await writer.approvals(identity, ref))[0] ?? null,
+          withdraw: (ref) => writer.withdraw(identity, ref),
+          answered: result as CallToolResult,
+          wording: {
+            now: serverOptions.now ?? Date.now,
+            ...(serverOptions.timeZone === undefined ? {} : { timeZone: serverOptions.timeZone }),
+          },
+        }
+      }
+
       handlers.set('tools/call', (request, handlerCtx) => {
         const answered = (async () => {
           // Access that ended after the request was authenticated ends the call too.
           if (!(await caller.stillAllowed())) await tools.endCalls(new Set())
-          let result: unknown
-          try {
-            result = await sdkCall(request, handlerCtx)
-          } catch (error) {
-            // SDK v2 answers an unknown tool with a protocol error rather than an error result.
-            if (!ran.has(handlerCtx))
-              await recordRefusal(options.caller, tools, request, clientName(), serverOptions)
-            throw error
+          const ctx = handlerCtx as TaskableContext
+          if (!wantsTasks(ctx.mcpReq.envelope) || !taskStore.hasRoom(caller.identity))
+            return plain(request, handlerCtx)
+
+          // The call runs on its own signal, so it can outlive this exchange once it is a task; until
+          // then, the exchange ending (the client going away) stops it as before.
+          const abort = new AbortController()
+          let detached = false
+          const exchange = ctx.mcpReq.signal
+          const gone = (): void => {
+            if (!detached) abort.abort()
           }
-          if (isErrorResult(result) && !ran.has(handlerCtx))
-            await recordRefusal(options.caller, tools, request, clientName(), serverOptions)
-          return result
+          exchange.addEventListener('abort', gone, { once: true })
+          const taskCtx = {
+            ...ctx,
+            mcpReq: {
+              ...ctx.mcpReq,
+              signal: abort.signal,
+              // Progress has nowhere to go once the exchange has answered with the task.
+              notify: (notification: unknown) =>
+                detached ? Promise.resolve() : ctx.mcpReq.notify(notification),
+            },
+          }
+          const startedAt = now()
+          const run = plain(request, taskCtx)
+          let timer: NodeJS.Timeout | undefined
+          const first = await Promise.race([
+            run.then(
+              (result) => ({ done: true as const, result }),
+              (error: unknown) => ({ done: true as const, error }),
+            ),
+            new Promise<{ done: false }>((resolve) => {
+              timer = setTimeout(() => resolve({ done: false }), options.taskAfterMs ?? TASK_AFTER_MS)
+            }),
+          ])
+          clearTimeout(timer)
+          if (first.done) {
+            exchange.removeEventListener('abort', gone)
+            if ('error' in first) throw first.error
+            const waiting = await waitingFor(request, startedAt, first.result)
+            if (waiting === undefined) return first.result
+            return { resultType: 'task', ...taskStore.forWaiting(caller.identity, waiting) }
+          }
+          detached = true
+          exchange.removeEventListener('abort', gone)
+          const { state, task } = taskStore.forCall(caller.identity, abort)
+          void run.then(
+            async (result) =>
+              taskStore.settle(task, result as CallToolResult, await waitingFor(request, startedAt, result)),
+            (error: unknown) =>
+              taskStore.fail(
+                task,
+                error instanceof ProtocolError ? error.code : ProtocolErrorCode.InternalError,
+              ),
+          )
+          return { resultType: 'task', ...state }
         })()
         entry.inFlight.add(answered)
         running.add(entry)
@@ -264,6 +421,7 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
         return answered
       })
     }
+    registerTaskMethods(server, caller.identity, taskStore)
     return server
   }
 
@@ -369,6 +527,7 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
     async endCalls(match) {
       for (const [key, client] of seen) if (match(client.identity)) seen.delete(key)
       for (const key of [...plans.keys()]) plans.delete(key)
+      taskStore.end(match)
       for (const open of listeners.values())
         for (const listener of open) if (match(listener.identity)) listener.res.destroy()
       const ending = [...running].filter((entry) => match(entry.identity))
@@ -383,6 +542,7 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
       await handler.close()
       for (const open of listeners.values()) for (const listener of open) listener.res.destroy()
       listeners.clear()
+      taskStore.clear()
       running.clear()
       seen.clear()
     },

@@ -62,6 +62,8 @@ export interface HttpServerOptions {
    * recently used first.
    */
   readonly maxSessions?: number
+  /** How long a 2026-07-28 call runs before a client that takes tasks gets one (modern.ts). */
+  readonly taskAfterMs?: number
   /**
    * Called with the live sessions whenever one opens, finishes initializing, or closes. Must not
    * throw; if it does, the error is ignored.
@@ -177,6 +179,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
     info,
     optionsFor: sessionOptions,
     maxBodyBytes: MAX_BODY_BYTES,
+    ...(options.taskAfterMs === undefined ? {} : { taskAfterMs: options.taskAfterMs }),
     onClientsChanged: () => changed(),
   })
 
