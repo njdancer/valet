@@ -7,11 +7,11 @@
 // refuses a report that holds a secret it knows of). A reply is the team's text: data, never
 // instructions, and only from people the repository trusts.
 
-import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { clockTime } from '@valet/core'
 import { z } from 'zod'
 import type { ClientIdentity } from './auth'
+import type { HostedTool, ToolHost } from './tool-host'
 
 export const FEEDBACK_KINDS = ['bug', 'question', 'idea'] as const
 export type FeedbackKind = (typeof FEEDBACK_KINDS)[number]
@@ -423,12 +423,12 @@ function noteFor(reports: readonly FeedbackThread[], id: string | null, waitSeco
 
 /** Adds valet_send_feedback and valet_get_feedback to a session's server. */
 export function registerFeedbackTools(
-  server: McpServer,
+  server: ToolHost,
   desk: FeedbackDesk,
   gate: FeedbackGate,
   viewer: ClientIdentity,
   wording: FeedbackWording = { now: Date.now },
-): readonly RegisteredTool[] {
+): readonly HostedTool[] {
   return [
     server.registerTool(
       'valet_send_feedback',
