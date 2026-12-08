@@ -12,7 +12,14 @@ import { toReportable, ValetError } from '@valet/core'
 import type { AdminReader } from './admin-tools'
 import { type Authenticate, type AuthResult, type ClientIdentity, identityLabel, sameIdentity } from './auth'
 import type { Authoring } from './authoring-tools'
-import { clientLabel, createMcpServer, type ServerInfo, type ValetMcpServer } from './server'
+import { createModernEndpoint } from './modern'
+import {
+  clientLabel,
+  createMcpServer,
+  type ServerInfo,
+  type ServerOptions,
+  type ValetMcpServer,
+} from './server'
 import type { ClientTransport, ToolCaller } from './tool-caller'
 import { planTools, type SkippedTool, type ToolPlan } from './tool-names'
 import { TRANSPORT_HEADER, transportFrom } from './transport-label'
@@ -55,6 +62,8 @@ export interface HttpServerOptions {
    * recently used first.
    */
   readonly maxSessions?: number
+  /** How long a 2026-07-28 call runs before a client that takes tasks gets one (modern.ts). */
+  readonly taskAfterMs?: number
   /**
    * Called with the live sessions whenever one opens, finishes initializing, or closes. Must not
    * throw; if it does, the error is ignored.
@@ -135,6 +144,8 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
   const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS
   // Map order is use order: a session is moved to the end each time it is used.
   const sessions = new Map<string, Session>()
+  // Counts endSessions calls, so a request authenticated before one is checked again.
+  let revocations = 0
   let port = 0
 
   const ownToolsFor = (identity: ClientIdentity): boolean => {
@@ -145,6 +156,33 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
     }
   }
 
+  /** A client's server options, the same on both protocol legs. */
+  const sessionOptions = (identity: ClientIdentity, via: ClientTransport): ServerOptions => {
+    const ownTools = identity.origin === 'local' || ownToolsFor(identity)
+    return {
+      ...(options.newCallId === undefined ? {} : { newCallId: options.newCallId }),
+      ...(options.progressIntervalMs === undefined ? {} : { progressIntervalMs: options.progressIntervalMs }),
+      // A local client's session, or a cloud agent's the person gave Valet's own tools with a
+      // signature (adminFor). Any other remote credential's grant covers site tools alone.
+      ...(options.admin === undefined || !ownTools ? {} : { admin: options.admin }),
+      ...(options.admin === undefined || options.authoring === undefined || !ownTools
+        ? {}
+        : { authoring: options.authoring }),
+      ...(identity.origin === 'remote' && ownTools ? { remoteAdmin: true } : {}),
+      transport: via,
+      identity,
+    }
+  }
+
+  const modern = createModernEndpoint({
+    caller: options.caller,
+    info,
+    optionsFor: sessionOptions,
+    maxBodyBytes: MAX_BODY_BYTES,
+    ...(options.taskAfterMs === undefined ? {} : { taskAfterMs: options.taskAfterMs }),
+    onClientsChanged: () => changed(),
+  })
+
   const live = (): LiveSessions => {
     const list = [...sessions.values()].map(
       (session): LiveSession => ({
@@ -153,6 +191,9 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
         client: clientLabel(session.endpoint.server.server.getClientVersion()?.name),
       }),
     )
+    // A 2026-07-28 client has no session: it counts while it has made a request lately.
+    for (const recent of modern.recent())
+      list.push({ identity: recent.identity, transport: recent.transport, client: recent.client })
     const bridge = list.filter((session) => session.transport === 'stdio-bridge').length
     return { total: list.length, bridge, http: list.length - bridge, sessions: list }
   }
@@ -201,22 +242,10 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
     req: IncomingMessage,
     res: ServerResponse,
     identity: ClientIdentity,
+    body: unknown,
   ): Promise<void> => {
     const via = transportFrom(req.headers[TRANSPORT_HEADER])
-    const ownTools = identity.origin === 'local' || ownToolsFor(identity)
-    const endpoint = createMcpServer(options.caller, info, {
-      ...(options.newCallId === undefined ? {} : { newCallId: options.newCallId }),
-      ...(options.progressIntervalMs === undefined ? {} : { progressIntervalMs: options.progressIntervalMs }),
-      // A local client's session, or a cloud agent's the person gave Valet's own tools with a
-      // signature (adminFor). Any other remote credential's grant covers site tools alone.
-      ...(options.admin === undefined || !ownTools ? {} : { admin: options.admin }),
-      ...(options.admin === undefined || options.authoring === undefined || !ownTools
-        ? {}
-        : { authoring: options.authoring }),
-      ...(identity.origin === 'remote' && ownTools ? { remoteAdmin: true } : {}),
-      transport: via,
-      identity,
-    })
+    const endpoint = createMcpServer(options.caller, info, sessionOptions(identity, via))
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: newSessionId,
       maxRequestBodySize: MAX_BODY_BYTES,
@@ -232,7 +261,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
     // The client's name is known from here on.
     endpoint.server.server.oninitialized = changed
     await endpoint.server.connect(transport)
-    await transport.handleRequest(req, res)
+    await transport.handleRequest(req, res, body)
     // Anything but a successful initialize leaves no session behind.
     if (transport.sessionId === undefined || !sessions.has(transport.sessionId)) {
       await endpoint.server.close()
@@ -258,7 +287,20 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
     const sessionId = req.headers['mcp-session-id']
     if (sessionId === undefined) {
       if (req.method !== 'POST') return reject(res, 400, 'Bad request: no session')
-      return openSession(req, res, auth.identity)
+      const revokedBefore = revocations
+      const body = await readBody(req)
+      if (body === 'too-large') return reject(res, 413, 'Request body too large')
+      if (body === 'not-json') return reject(res, 400, 'Parse error: Invalid JSON', {}, -32700)
+      const via = transportFrom(req.headers[TRANSPORT_HEADER])
+      // A 2026-07-28 request is answered on its own; anything else opens a 2025-era session.
+      // Access can end while the body arrives or a call waits: then the credential is checked again.
+      const stillAllowed = async (): Promise<boolean> => {
+        if (revocations === revokedBefore) return true
+        const again = await authenticated(req).catch(() => null)
+        return again !== null && again.ok && sameIdentity(again.identity, auth.identity)
+      }
+      if (await modern.serve(req, res, body.json, auth.identity, via, stillAllowed)) return
+      return openSession(req, res, auth.identity, body.json)
     }
     const session = typeof sessionId === 'string' ? sessions.get(sessionId) : undefined
     // Another client's session answers like one that doesn't exist: a session id is not a credential.
@@ -320,11 +362,14 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
       }
       for (const session of sessions.values())
         session.endpoint.apply(plans.get(identityLabel(session.identity)) as ToolPlan)
+      modern.refresh()
       return skipped
     },
     async endSessions(match) {
+      revocations += 1
       const ids = [...sessions].filter(([, session]) => match(session.identity)).map(([id]) => id)
-      await Promise.all(ids.map((id) => closeSession(id, true)))
+      await Promise.all([...ids.map((id) => closeSession(id, true)), modern.endCalls(match)])
+      changed()
     },
     sessions: live,
     accept(socket, meta) {
@@ -336,7 +381,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
       server.emit('connection', socket as Socket)
     },
     async close() {
-      await Promise.all([...sessions.keys()].map((id) => closeSession(id)))
+      await Promise.all([...[...sessions.keys()].map((id) => closeSession(id)), modern.close()])
       await new Promise<void>((resolve) => {
         server.close(() => resolve())
         server.closeAllConnections()
@@ -350,7 +395,27 @@ function reject(
   status: number,
   message: string,
   headers: Readonly<Record<string, string>> = {},
+  code = -32000,
 ): void {
   res.writeHead(status, { 'content-type': 'application/json', connection: 'close', ...headers })
-  res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }))
+  res.end(JSON.stringify({ jsonrpc: '2.0', error: { code, message }, id: null }))
+}
+
+/** A POST's JSON body, read whole up to MAX_BODY_BYTES. */
+async function readBody(
+  req: IncomingMessage,
+): Promise<{ readonly json: unknown } | 'too-large' | 'not-json'> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    const buffer = chunk as Buffer
+    size += buffer.byteLength
+    if (size > MAX_BODY_BYTES) return 'too-large'
+    chunks.push(buffer)
+  }
+  try {
+    return { json: JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
+  } catch {
+    return 'not-json'
+  }
 }

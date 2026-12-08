@@ -6,7 +6,6 @@
 // dropped) and its JSON scanned for the app's known secrets before it leaves; a match refuses the
 // whole result. A reader that throws gives a fixed sentence, never its message.
 
-import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js'
 import { callRef, ERROR_CLASSES, NEEDS_USER_REASONS, plainName, STAGES } from '@valet/core'
 import { z } from 'zod'
@@ -21,8 +20,10 @@ import {
   type WriteTool,
   type WriteWording,
 } from './admin-write'
+
 import type { ClientIdentity } from './auth'
 import { type FeedbackDesk, registerFeedbackTools } from './feedback'
+import type { HostedTool, ToolHost } from './tool-host'
 
 /** Every admin tool's name starts with this; the endpoint withholds adapter tools that do. */
 export const ADMIN_PREFIX = 'valet_'
@@ -711,11 +712,11 @@ export async function runAdminTool(
  * requests that ended since it was last told (R23).
  */
 export function registerAdminTools(
-  server: McpServer,
+  server: ToolHost,
   reader: AdminReader,
   viewer: ClientIdentity | null,
   wording: WriteWording = { now: Date.now },
-): readonly RegisteredTool[] {
+): readonly HostedTool[] {
   const reads = ADMIN_TOOLS.map((tool) =>
     server.registerTool(
       tool.name,

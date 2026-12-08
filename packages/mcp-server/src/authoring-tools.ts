@@ -7,7 +7,6 @@
 // changes" capability (reads need only "See Valet"), and every result is parsed against its schema
 // and scanned for the app's known secrets, as the admin tools' are.
 
-import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js'
 import { plainName } from '@valet/core'
 import { z } from 'zod'
@@ -20,8 +19,10 @@ import {
   type AdminReader,
   adminNotAllowedResult,
 } from './admin-tools'
+
 import type { ClientIdentity } from './auth'
 import { AUTHORING_GUIDE, manifestJsonSchema } from './authoring-guide'
+import type { HostedTool, ToolHost } from './tool-host'
 
 /** Ends every authoring tool's description. */
 export const AUTHORING_DATA_NOTE =
@@ -1116,11 +1117,11 @@ export async function runAuthoringTool(
 }
 
 export function registerAuthoringTools(
-  server: McpServer,
+  server: ToolHost,
   reader: AdminReader,
   authoring: Authoring,
   viewer: ClientIdentity | null,
-): readonly RegisteredTool[] {
+): readonly HostedTool[] {
   return AUTHORING_TOOLS.map((tool) =>
     server.registerTool(
       tool.name,

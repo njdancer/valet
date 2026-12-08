@@ -7,7 +7,7 @@
 // words them, but each is reported to the caller (refusedByProtocol) so the audit log records it.
 
 import { randomUUID } from 'node:crypto'
-import { McpServer, type RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js'
 import { NeedsUserError, type ToolDeclaration, toolHints, toReportable } from '@valet/core'
 import { z } from 'zod'
@@ -17,6 +17,7 @@ import { type Authoring, registerAuthoringTools } from './authoring-tools'
 import { failedResult, type ResultContext, toolResult } from './results'
 import { registerSkills, SKILLS_EXTENSION, type Skill, TEST_SKILL } from './skills'
 import type { CallOutcome, ClientTransport, ListedTool, ProtocolRefusal, ToolCaller } from './tool-caller'
+import type { HandlerExtra, HostedTool, ToolHost } from './tool-host'
 import { type ExposedTool, planTools, type SkippedTool, type ToolPlan } from './tool-names'
 
 export interface ServerInfo {
@@ -98,16 +99,6 @@ export const PROGRESS_INTERVAL_MS = 10_000
  */
 export const PROGRESS_NOTE = 'Still working. Valet spaces its requests to the site.'
 
-/** What the SDK hands a tool handler, as far as this server uses it. */
-interface HandlerExtra {
-  readonly signal: AbortSignal
-  readonly _meta?: { readonly progressToken?: string | number } | undefined
-  readonly sendNotification: (notification: {
-    method: 'notifications/progress'
-    params: { progressToken: string | number; progress: number; message: string }
-  }) => Promise<void>
-}
-
 /**
  * While a call runs, tells a client that asked for progress that it is still running, so a client
  * that resets its timeout on progress doesn't give up on a call waiting its turn. Returns the stop.
@@ -177,25 +168,30 @@ function isErrorResult(result: unknown): boolean {
 
 const MAX_CLIENT_NAME_LENGTH = 100
 
-export function createMcpServer(
+/** The tools one server instance offers, installed on a ToolHost (installTools). */
+export interface InstalledTools {
+  /** The site tool a registered name runs, null for one of Valet's own, undefined for none. */
+  lookup(name: string): ListedTool | null | undefined
+  refresh(): readonly SkippedTool[]
+  apply(plan: ToolPlan): void
+  /** Ends every running call (see ValetMcpServer.endCalls), given the calls still in flight. */
+  endCalls(inFlight: ReadonlySet<Promise<unknown>>): Promise<void>
+}
+
+/**
+ * Registers Valet's tools for one client on `host`: its site tools from the caller's plan, and
+ * Valet's own when the options allow them. `clientName` is the client's self-reported name, read
+ * when each call starts. Shared by both protocol eras' servers.
+ */
+export function installTools(
+  host: ToolHost,
   caller: ToolCaller,
-  info: ServerInfo,
+  clientName: () => string,
   options: ServerOptions = {},
-): ValetMcpServer {
+  firstPlan?: ToolPlan,
+): InstalledTools {
   const newCallId = options.newCallId ?? randomUUID
   const progressIntervalMs = options.progressIntervalMs ?? PROGRESS_INTERVAL_MS
-  const server = new McpServer(
-    { name: info.name, version: info.version },
-    {
-      // Declared up front so that a server that starts with no tools can still announce some later.
-      // Skills (SEP-2640) are resources, so resources are declared alongside the extension.
-      capabilities: { tools: { listChanged: true }, resources: {}, extensions: { [SKILLS_EXTENSION]: {} } },
-      // A refresh removes and re-adds every tool; the client should hear about it once.
-      debouncedNotificationMethods: ['notifications/tools/list_changed'],
-      instructions: SERVER_INSTRUCTIONS,
-    },
-  )
-  registerSkills(server, options.skills ?? [TEST_SKILL])
 
   // Ended by endCalls(), before the session closes.
   const ending = new AbortController()
@@ -212,71 +208,23 @@ export function createMcpServer(
     })
   }
 
-  // Every tool this session registers (its site tools and Valet's own), by name: a site tool with
-  // what it lists, Valet's own with null. And the requests a tool's handler ran for: a tools/call
-  // answered with an error that no handler ran for is one the SDK refused.
+  // Every tool this server registers (its site tools and Valet's own), by name: a site tool with
+  // what it lists, Valet's own with null.
   const known = new Map<string, ListedTool | null>()
-  const ran = new WeakSet<object>()
-  const registerTool = server.registerTool.bind(server) as (...args: unknown[]) => RegisteredTool
-  server.registerTool = ((name: string, config: unknown, callback: (...args: unknown[]) => unknown) => {
-    const tool = registerTool(name, config, (...args: unknown[]) => {
-      // The SDK passes the request's extra last, the very object the tools/call handler got.
-      const extra = args.at(-1)
-      if (typeof extra === 'object' && extra !== null) ran.add(extra)
-      return callback(...args)
-    })
-    known.set(name, null)
-    const remove = tool.remove.bind(tool)
-    tool.remove = () => {
-      known.delete(name)
-      remove()
-    }
-    return tool
-  }) as typeof server.registerTool
-
-  const refused = async (request: unknown): Promise<void> => {
-    const name = (request as { readonly params?: { readonly name?: unknown } } | null)?.params?.name
-    const offered = typeof name === 'string' && known.has(name)
-    const listed = offered ? (known.get(name) ?? null) : null
-    const refusal: ProtocolRefusal = {
-      reason: offered ? 'invalid-input' : 'unknown-tool',
-      name: requestedToolName(name),
-      ...(listed === null ? {} : { tool: { adapterId: listed.adapterId, tool: listed.declaration.name } }),
-      client: clientLabel(server.server.getClientVersion()?.name),
-      ...(options.identity === undefined ? {} : { identity: options.identity }),
-      ...(options.transport === undefined ? {} : { transport: options.transport }),
-      callId: newCallId(),
-    }
-    try {
-      await caller.refusedByProtocol?.(refusal)
-    } catch {
-      // A refusal that can't be recorded is still a refusal.
-    }
+  const tracked: ToolHost = {
+    registerTool(name, config, callback) {
+      const tool = host.registerTool(name, config, callback)
+      known.set(name, null)
+      return {
+        remove() {
+          known.delete(name)
+          tool.remove()
+        },
+      }
+    },
   }
 
-  // The SDK's own tools/call handler, wrapped: the answer is the SDK's, unchanged, and a refusal is
-  // recorded before the client hears it. The handler is in place from construction, because the
-  // tools capability is declared up front.
-  const inFlight = new Set<Promise<unknown>>()
-  const handlers = sdkHandlers(server)
-  const sdkCall = handlers?.get('tools/call')
-  if (handlers !== null && sdkCall !== undefined) {
-    handlers.set('tools/call', (request, extra) => {
-      const answered = (async () => {
-        const result = await sdkCall(request, extra)
-        if (isErrorResult(result) && !ran.has(extra)) await refused(request)
-        return result
-      })()
-      inFlight.add(answered)
-      void answered.then(
-        () => inFlight.delete(answered),
-        () => inFlight.delete(answered),
-      )
-      return answered
-    })
-  }
-
-  const endCalls = async (): Promise<void> => {
+  const endCalls = async (inFlight: ReadonlySet<Promise<unknown>>): Promise<void> => {
     ending.abort()
     if (inFlight.size === 0) return
     let timer: NodeJS.Timeout | undefined
@@ -311,7 +259,7 @@ export function createMcpServer(
           adapterId: listed.adapterId,
           tool: listed.declaration.name,
           input: args,
-          client: clientLabel(server.server.getClientVersion()?.name),
+          client: clientName(),
           callId,
           // The session ending stops the run too, as the client going away would.
           signal: AbortSignal.any([signal, ending.signal]),
@@ -339,12 +287,12 @@ export function createMcpServer(
     )
   }
 
-  const register = ({ name, listed, schemas }: ExposedTool): RegisteredTool => {
+  const register = ({ name, listed, schemas }: ExposedTool): HostedTool => {
     // Strict copies made through JSON Schema (tool-names.ts, clientSchemas): an argument the tool
     // doesn't declare is refused by name before the call reaches the runtime.
     const input = schemas.input
     const output = schemas.output
-    const tool = server.registerTool(
+    const tool = tracked.registerTool(
       name,
       {
         title: listed.declaration.title,
@@ -375,15 +323,15 @@ export function createMcpServer(
     (options.identity.origin === 'local' ||
       (options.identity.origin === 'remote' && options.remoteAdmin === true))
   if (options.admin !== undefined && options.identity !== undefined && ownTools) {
-    registerAdminTools(server, options.admin, options.identity, {
+    registerAdminTools(tracked, options.admin, options.identity, {
       now: options.now ?? Date.now,
       ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
     })
     if (options.authoring !== undefined)
-      registerAuthoringTools(server, options.admin, options.authoring, options.identity)
+      registerAuthoringTools(tracked, options.admin, options.authoring, options.identity)
   }
 
-  let registered: RegisteredTool[] = []
+  let registered: HostedTool[] = []
   const apply = (plan: ToolPlan): void => {
     for (const tool of registered) tool.remove()
     registered = plan.exposed.map(register)
@@ -394,8 +342,112 @@ export function createMcpServer(
     apply(plan)
     return plan.skipped
   }
-  refresh()
-  return { server, refresh, apply, endCalls }
+  if (firstPlan === undefined) refresh()
+  else apply(firstPlan)
+  return { lookup: (name) => known.get(name), refresh, apply, endCalls }
+}
+
+/** A protocol refusal of a tools/call, as the caller records it (refusedByProtocol). */
+export async function recordRefusal(
+  caller: ToolCaller,
+  tools: InstalledTools,
+  request: unknown,
+  client: string,
+  options: ServerOptions,
+): Promise<void> {
+  const newCallId = options.newCallId ?? randomUUID
+  const name = (request as { readonly params?: { readonly name?: unknown } } | null)?.params?.name
+  const listed = typeof name === 'string' ? tools.lookup(name) : undefined
+  const offered = listed !== undefined
+  const refusal: ProtocolRefusal = {
+    reason: offered ? 'invalid-input' : 'unknown-tool',
+    name: requestedToolName(name),
+    ...(listed === null || listed === undefined
+      ? {}
+      : { tool: { adapterId: listed.adapterId, tool: listed.declaration.name } }),
+    client,
+    ...(options.identity === undefined ? {} : { identity: options.identity }),
+    ...(options.transport === undefined ? {} : { transport: options.transport }),
+    callId: newCallId(),
+  }
+  try {
+    await caller.refusedByProtocol?.(refusal)
+  } catch {
+    // A refusal that can't be recorded is still a refusal.
+  }
+}
+
+/** A 2025-era server's tools, on SDK v1's McpServer. */
+function v1Host(server: McpServer, ran: WeakSet<object>): ToolHost {
+  return {
+    registerTool(name, config, callback) {
+      const tool = server.registerTool(
+        name,
+        config as Parameters<McpServer['registerTool']>[1],
+        // The SDK passes the request's extra last, the very object the tools/call handler got.
+        ((args: unknown, extra: HandlerExtra) => {
+          ran.add(extra)
+          return callback(args, extra)
+        }) as unknown as Parameters<McpServer['registerTool']>[2],
+      )
+      return { remove: () => tool.remove() }
+    },
+  }
+}
+
+export function createMcpServer(
+  caller: ToolCaller,
+  info: ServerInfo,
+  options: ServerOptions = {},
+): ValetMcpServer {
+  const server = new McpServer(
+    { name: info.name, version: info.version },
+    {
+      // Declared up front so that a server that starts with no tools can still announce some later.
+      // Skills (SEP-2640) are resources, so resources are declared alongside the extension.
+      capabilities: { tools: { listChanged: true }, resources: {}, extensions: { [SKILLS_EXTENSION]: {} } },
+      // A refresh removes and re-adds every tool; the client should hear about it once.
+      debouncedNotificationMethods: ['notifications/tools/list_changed'],
+      instructions: SERVER_INSTRUCTIONS,
+    },
+  )
+  registerSkills(server, options.skills ?? [TEST_SKILL])
+
+  // The requests a tool's handler ran for: a tools/call answered with an error that no handler ran
+  // for is one the SDK refused.
+  const ran = new WeakSet<object>()
+  const clientName = (): string => clientLabel(server.server.getClientVersion()?.name)
+  const tools = installTools(v1Host(server, ran), caller, clientName, options)
+
+  // The SDK's own tools/call handler, wrapped: the answer is the SDK's, unchanged, and a refusal is
+  // recorded before the client hears it. The handler is in place from construction, because the
+  // tools capability is declared up front.
+  const inFlight = new Set<Promise<unknown>>()
+  const handlers = sdkHandlers(server)
+  const sdkCall = handlers?.get('tools/call')
+  if (handlers !== null && sdkCall !== undefined) {
+    handlers.set('tools/call', (request, extra) => {
+      const answered = (async () => {
+        const result = await sdkCall(request, extra)
+        if (isErrorResult(result) && !ran.has(extra))
+          await recordRefusal(caller, tools, request, clientName(), options)
+        return result
+      })()
+      inFlight.add(answered)
+      void answered.then(
+        () => inFlight.delete(answered),
+        () => inFlight.delete(answered),
+      )
+      return answered
+    })
+  }
+
+  return {
+    server,
+    refresh: tools.refresh,
+    apply: tools.apply,
+    endCalls: () => tools.endCalls(inFlight),
+  }
 }
 
 /**
