@@ -95,13 +95,15 @@ export class TaskStore {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** Whether this client may start another task. */
-  hasRoom(identity: ClientIdentity): boolean {
+  /** Whether this client may start another task: fewer than MAX_TASKS_PER_CLIENT unfinished. */
+  async hasRoom(identity: ClientIdentity): Promise<boolean> {
     this.purge()
     const owner = identityLabel(identity)
-    let open = 0
-    for (const task of this.tasks.values()) if (task.owner === owner && !this.finished(task)) open += 1
-    return open < MAX_TASKS_PER_CLIENT
+    const mine = [...this.tasks.values()].filter((task) => task.owner === owner)
+    // A request answered while nobody polled its task still frees the room.
+    for (const task of mine)
+      if (task.status === 'working' && task.waiting !== undefined) await this.follow(task)
+    return mine.filter((task) => !this.finished(task)).length < MAX_TASKS_PER_CLIENT
   }
 
   /** A task for a call still running: `run` settles it. */
@@ -112,7 +114,12 @@ export class TaskStore {
 
   /** A finished call's result settles its task, or turns it into a wait for the person. */
   settle(task: Task, result: CallToolResult, waiting?: WaitingRequests): void {
-    if (task.status === 'cancelled') return
+    if (task.status === 'cancelled') {
+      // Cancelled while the call was making its requests: they go too, as cancel would have taken them.
+      if (waiting !== undefined)
+        for (const ref of waiting.refs) void waiting.withdraw(ref).catch(() => undefined)
+      return
+    }
     if (waiting !== undefined && waiting.refs.length > 0) {
       task.waiting = waiting
       task.message = waitingMessage(waiting.refs)
@@ -208,6 +215,15 @@ export class TaskStore {
       abort,
     }
     this.tasks.set(task.id, task)
+    // Finished tasks keep their results for a while; a client keeps at most this many tasks in all,
+    // its oldest finished ones going first.
+    const mine = [...this.tasks.values()].filter((t) => t.owner === task.owner)
+    for (const old of mine) {
+      if (mine.length <= MAX_TASKS_PER_CLIENT) break
+      if (!this.finished(old)) continue
+      this.tasks.delete(old.id)
+      mine.splice(mine.indexOf(old), 1)
+    }
     return task
   }
 

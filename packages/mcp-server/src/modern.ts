@@ -197,8 +197,44 @@ function webHeaders(req: IncomingMessage): Headers {
   return headers
 }
 
-/** A request for the person must have been made by the call to count as its own. */
-const ASKED_SLACK_MS = 1_000
+/**
+ * The server options with an admin writer that records the ref of each request for the person it
+ * newly makes, into `created`. Proxies, so a reader or writer that is a class keeps its methods.
+ */
+function recordingRequests(serverOptions: ServerOptions, created: string[]): ServerOptions {
+  const admin = serverOptions.admin
+  const writer = admin?.writer
+  if (admin === undefined || writer === undefined) return serverOptions
+  const recording = new Proxy(writer, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver) as unknown
+      if (typeof value !== 'function') return value
+      return async (...args: unknown[]) => {
+        const outcome = (await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)) as {
+          kind?: unknown
+          reused?: unknown
+          request?: { ref?: unknown; state?: unknown }
+        } | null
+        if (
+          outcome?.kind === 'asked' &&
+          outcome.reused === false &&
+          outcome.request?.state === 'waiting' &&
+          typeof outcome.request.ref === 'string'
+        )
+          created.push(outcome.request.ref)
+        return outcome
+      }
+    },
+  })
+  const reader = new Proxy(admin, {
+    get(target, prop, receiver) {
+      if (prop === 'writer') return recording
+      const value = Reflect.get(target, prop, receiver) as unknown
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
+    },
+  })
+  return { ...serverOptions, admin: reader }
+}
 
 /** The tools/call handler's context, as far as tasks use it. */
 interface TaskableContext {
@@ -273,7 +309,10 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
     const caller = ctx.requestInfo === undefined ? undefined : callers.get(ctx.requestInfo)
     // Only requests serve() handed over reach the handler, each with its caller.
     if (caller === undefined) throw new Error('unauthenticated request')
-    const serverOptions = options.optionsFor(caller.identity, caller.via)
+    // The requests for the person this server's calls make, recorded as the writer answers: a
+    // server serves one request, so they are exactly the call's own.
+    const created: string[] = []
+    const serverOptions = recordingRequests(options.optionsFor(caller.identity, caller.via), created)
     const server = new McpServer(
       { name: options.info.name, version: options.info.version },
       {
@@ -320,23 +359,16 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
       }
 
       /** The requests for the person a valet_request_* call left waiting, if any. */
-      const waitingFor = async (
-        request: unknown,
-        startedAt: number,
-        result: unknown,
-      ): Promise<WaitingRequests | undefined> => {
-        const name = (request as { params?: { name?: unknown } } | null)?.params?.name
+      /** The requests for the person this call made and left waiting, if any. */
+      const waitingFor = async (result: unknown): Promise<WaitingRequests | undefined> => {
         const writer = serverOptions.admin?.writer
-        if (writer === undefined || typeof name !== 'string' || !name.startsWith('valet_request_'))
-          return undefined
-        if (isErrorResult(result)) return undefined
+        if (writer === undefined || created.length === 0 || isErrorResult(result)) return undefined
         const identity = caller.identity
-        const views = await writer.approvals(identity, null).catch(() => [])
-        const refs = views
-          .filter(
-            (view) => view.state === 'waiting' && Date.parse(view.askedAt) >= startedAt - ASKED_SLACK_MS,
-          )
-          .map((view) => view.ref)
+        const refs: string[] = []
+        for (const ref of new Set(created)) {
+          const [view] = await writer.approvals(identity, ref).catch(() => [])
+          if (view?.state === 'waiting') refs.push(ref)
+        }
         if (refs.length === 0) return undefined
         return {
           refs,
@@ -367,6 +399,8 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
             if (!detached) abort.abort()
           }
           exchange.addEventListener('abort', gone, { once: true })
+          // A client gone before the listener was added still stops the call.
+          if (exchange.aborted) abort.abort()
           const taskCtx = {
             ...ctx,
             mcpReq: {
@@ -377,7 +411,6 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
                 detached ? Promise.resolve() : ctx.mcpReq.notify(notification),
             },
           }
-          const startedAt = now()
           const run = plain(request, taskCtx)
           let timer: NodeJS.Timeout | undefined
           const first = await Promise.race([
@@ -393,16 +426,23 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
           if (first.done) {
             exchange.removeEventListener('abort', gone)
             if ('error' in first) throw first.error
-            const waiting = await waitingFor(request, startedAt, first.result)
-            if (waiting === undefined) return first.result
+            const waiting = await waitingFor(first.result)
+            // No task for a client whose access ended meanwhile: its requests stay for the person.
+            if (waiting === undefined || !(await caller.stillAllowed())) return first.result
             return { resultType: 'task', ...taskStore.forWaiting(caller.identity, waiting) }
+          }
+          // Room is checked again, and access, now that the task would be made; without either, the
+          // exchange stays open as it would for a client that takes no tasks.
+          if (!(await taskStore.hasRoom(caller.identity)) || !(await caller.stillAllowed())) {
+            exchange.removeEventListener('abort', gone)
+            if (exchange.aborted) abort.abort()
+            return run
           }
           detached = true
           exchange.removeEventListener('abort', gone)
           const { state, task } = taskStore.forCall(caller.identity, abort)
           void run.then(
-            async (result) =>
-              taskStore.settle(task, result as CallToolResult, await waitingFor(request, startedAt, result)),
+            async (result) => taskStore.settle(task, result as CallToolResult, await waitingFor(result)),
             (error: unknown) =>
               taskStore.fail(
                 task,

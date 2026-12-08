@@ -38,12 +38,16 @@ const WAITING: RequestView = {
 }
 
 /** A writer whose one request is answered when the test says so. */
-function writer(): { writer: AdminWriter; answer: (view: RequestView) => void; withdrawn: string[] } {
+function writer(reused = false): {
+  writer: AdminWriter
+  answer: (view: RequestView) => void
+  withdrawn: string[]
+} {
   let current: RequestView = { ...WAITING, askedAt: new Date().toISOString() }
   const withdrawn: string[] = []
   const asked = async (): Promise<WriteOutcome> => {
     current = { ...WAITING, askedAt: new Date().toISOString() }
-    return { kind: 'asked', request: current, reused: false }
+    return { kind: 'asked', request: current, reused }
   }
   const unused = async (): Promise<never> => {
     throw new Error('not used')
@@ -290,5 +294,16 @@ describe('MCP tasks', () => {
     const taskId = answer.result?.['taskId'] as string
     await rpc(running.url, 'tasks/cancel', { taskId })
     expect(w.withdrawn).toEqual(['7B3F'])
+  })
+
+  it('makes no task for a request that was already waiting before the call', async () => {
+    const w = writer(true)
+    const running = await start(new FakeCaller([viewCart]), reader(w.writer))
+    const answer = await rpc(running.url, 'tools/call', {
+      name: 'valet_request_setting',
+      arguments: { adapterId: 'woolworths', setting: 'store' },
+    })
+    expect(answer.result?.['resultType']).toBe('complete')
+    expect(w.withdrawn).toEqual([])
   })
 })
