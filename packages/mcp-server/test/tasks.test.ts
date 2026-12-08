@@ -176,9 +176,9 @@ describe('MCP tasks', () => {
   it('declares the extension in server/discover', async () => {
     const running = await start(new FakeCaller([viewCart]))
     const found = await rpc(running.url, 'server/discover', {})
-    expect((found.result?.['capabilities'] as { extensions?: object }).extensions).toHaveProperty(
-      TASKS_EXTENSION,
-    )
+    expect(
+      (found.result?.['capabilities'] as { extensions?: object } | undefined)?.extensions,
+    ).toHaveProperty(TASKS_EXTENSION)
   })
 
   it('answers a fast call directly', async () => {
@@ -205,7 +205,9 @@ describe('MCP tasks', () => {
       async () => (await rpc(running.url, 'tasks/get', { taskId })).result?.['status'] === 'completed',
     )
     const done = await rpc(running.url, 'tasks/get', { taskId })
-    expect((done.result?.['result'] as { structuredContent?: unknown }).structuredContent).toEqual({
+    expect(
+      (done.result?.['result'] as { structuredContent?: unknown } | undefined)?.structuredContent,
+    ).toEqual({
       items: 5,
     })
   })
@@ -274,7 +276,7 @@ describe('MCP tasks', () => {
     w.answer({ ...WAITING, state: 'approved', at: new Date().toISOString(), device: 'phone' })
     const done = await rpc(running.url, 'tasks/get', { taskId })
     expect(done.result?.['status']).toBe('completed')
-    const text = JSON.stringify((done.result?.['result'] as { content: unknown }).content)
+    const text = JSON.stringify((done.result?.['result'] as { content: unknown } | undefined)?.content)
     expect(text).toContain('Approved by the person')
   })
 
