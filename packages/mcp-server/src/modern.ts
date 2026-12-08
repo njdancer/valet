@@ -66,6 +66,11 @@ export interface ModernEndpoint {
     body: unknown,
     identity: ClientIdentity,
     via: ClientTransport,
+    /**
+     * Whether the credential the request was authenticated with still holds, asked again before
+     * the request is answered and before any call runs: access can end while a body is arriving.
+     */
+    stillAllowed: () => Promise<boolean>,
   ): Promise<boolean>
   /** Re-reads every client's tools on its next request, and tells listening clients they changed. */
   refresh(): void
@@ -78,7 +83,11 @@ export interface ModernEndpoint {
 interface Caller {
   readonly identity: ClientIdentity
   readonly via: ClientTransport
+  readonly stillAllowed: () => Promise<boolean>
 }
+
+/** How many subscriptions/listen streams one client may hold open at once. */
+export const MAX_LISTENERS_PER_CLIENT = 4
 
 interface Running {
   readonly identity: ClientIdentity
@@ -184,6 +193,10 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
   const plans = new Map<string, ToolPlan>()
   const running = new Set<Running>()
   const seen = new Map<string, RecentClient>()
+  const listeners = new Map<
+    string,
+    Set<{ readonly identity: ClientIdentity; readonly res: ServerResponse }>
+  >()
 
   const planFor = (identity: ClientIdentity): ToolPlan => {
     const key = identityLabel(identity)
@@ -216,8 +229,9 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
       serverOptions,
       planFor(caller.identity),
     )
+    // In `running` only while a call is in flight: endCalls needs nothing else, and a server the
+    // SDK builds but never connects (a subscriptions/listen, a rejected request) leaves nothing.
     const entry: Running = { identity: caller.identity, tools, inFlight: new Set() }
-    running.add(entry)
 
     // As createMcpServer: the SDK's answer is kept, and a refusal is recorded before it is sent.
     const handlers = sdkHandlers(server)
@@ -225,6 +239,8 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
     if (handlers !== null && sdkCall !== undefined) {
       handlers.set('tools/call', (request, handlerCtx) => {
         const answered = (async () => {
+          // Access that ended after the request was authenticated ends the call too.
+          if (!(await caller.stillAllowed())) await tools.endCalls(new Set())
           let result: unknown
           try {
             result = await sdkCall(request, handlerCtx)
@@ -239,15 +255,14 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
           return result
         })()
         entry.inFlight.add(answered)
-        void answered.then(
-          () => entry.inFlight.delete(answered),
-          () => entry.inFlight.delete(answered),
-        )
+        running.add(entry)
+        const settled = (): void => {
+          entry.inFlight.delete(answered)
+          if (entry.inFlight.size === 0) running.delete(entry)
+        }
+        void answered.then(settled, settled)
         return answered
       })
-    }
-    server.server.onclose = () => {
-      running.delete(entry)
     }
     return server
   }
@@ -282,7 +297,7 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
   }
 
   return {
-    async serve(req, res, body, identity, via) {
+    async serve(req, res, body, identity, via, stillAllowed) {
       const url = `http://${req.headers.host ?? '127.0.0.1'}${req.url ?? '/'}`
       const text = body === undefined ? undefined : JSON.stringify(body)
       const aborted = new AbortController()
@@ -294,7 +309,37 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
         signal: aborted.signal,
       })
       if (await isLegacyRequest(request, body, { maxRequestBodySize: options.maxBodyBytes })) return false
-      callers.set(request, { identity, via })
+      if (!(await stillAllowed())) {
+        res.writeHead(401, { 'content-type': 'application/json', connection: 'close' })
+        res.end(
+          JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Unauthorized' }, id: null }),
+        )
+        return true
+      }
+      // A listen stream stays open: few per client, and each closed when the client's access ends.
+      if ((body as { method?: unknown } | null)?.method === 'subscriptions/listen') {
+        const key = identityLabel(identity)
+        const open = listeners.get(key) ?? new Set()
+        if (open.size >= MAX_LISTENERS_PER_CLIENT) {
+          res.writeHead(429, { 'content-type': 'application/json', connection: 'close' })
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              error: { code: -32000, message: 'Too many listeners' },
+              id: null,
+            }),
+          )
+          return true
+        }
+        const listener = { identity, res }
+        open.add(listener)
+        listeners.set(key, open)
+        res.once('close', () => {
+          open.delete(listener)
+          if (open.size === 0 && listeners.get(key) === open) listeners.delete(key)
+        })
+      }
+      callers.set(request, { identity, via, stillAllowed })
       remember(identity, via, body)
       const response = await handler.fetch(request, { parsedBody: body })
       const headers: Record<string, string> = {}
@@ -324,6 +369,8 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
     async endCalls(match) {
       for (const [key, client] of seen) if (match(client.identity)) seen.delete(key)
       for (const key of [...plans.keys()]) plans.delete(key)
+      for (const open of listeners.values())
+        for (const listener of open) if (match(listener.identity)) listener.res.destroy()
       const ending = [...running].filter((entry) => match(entry.identity))
       await Promise.all(ending.map((entry) => entry.tools.endCalls(entry.inFlight)))
     },
@@ -334,6 +381,8 @@ export function createModernEndpoint(options: ModernEndpointOptions): ModernEndp
     },
     async close() {
       await handler.close()
+      for (const open of listeners.values()) for (const listener of open) listener.res.destroy()
+      listeners.clear()
       running.clear()
       seen.clear()
     },

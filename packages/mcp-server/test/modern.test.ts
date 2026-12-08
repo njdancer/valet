@@ -2,6 +2,7 @@
 // does (server/discover first), gets the same tools and answers as a 2025-era session, behind the
 // same authenticate hook, while 2025-era clients keep their sessions.
 
+import { request as httpRequest } from 'node:http'
 import {
   Client as ModernClient,
   StreamableHTTPClientTransport as ModernTransport,
@@ -11,6 +12,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { type RunningHttpServer, startHttpServer } from '../src/http'
+import { ClientTokens, localAuthenticator } from '../src/local-auth'
+import { MAX_LISTENERS_PER_CLIENT } from '../src/modern'
 import type { ListedTool } from '../src/tool-caller'
 import { FakeCaller } from './fake-caller'
 import { TEST_CLIENT, tokenAuth } from './token-auth'
@@ -202,5 +205,107 @@ describe('the 2026-07-28 leg', () => {
     expect(response.status).toBe(200)
     const body = (await response.json()) as { result?: { skills?: unknown[] } }
     expect(body.result?.skills?.length).toBeGreaterThan(0)
+  })
+
+  it('runs no call whose client lost access while its body was arriving', async () => {
+    const caller = new FakeCaller([searchProducts])
+    const tokens = new ClientTokens()
+    tokens.set(TEST_CLIENT, TOKEN)
+    const running = await startHttpServer({ caller, authenticate: localAuthenticator(tokens) })
+    cleanup.push(() => running.close())
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'woolworths_search_products',
+        arguments: { query: 'x' },
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': MODERN,
+          'io.modelcontextprotocol/clientInfo': { name: 'slow', version: '1' },
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
+      },
+    })
+    const status = new Promise<number>((resolve, reject) => {
+      const req = httpRequest(
+        running.url,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'mcp-protocol-version': MODERN,
+            'mcp-method': 'tools/call',
+            'mcp-name': 'woolworths_search_products',
+            'content-length': Buffer.byteLength(body),
+          },
+        },
+        (res) => {
+          res.resume()
+          resolve(res.statusCode ?? 0)
+        },
+      )
+      req.on('error', reject)
+      req.write(body.slice(0, 10))
+      setTimeout(async () => {
+        tokens.delete(TEST_CLIENT)
+        await running.endSessions(() => true)
+        req.end(body.slice(10))
+      }, 50)
+    })
+    expect(await status).toBe(401)
+    expect(caller.calls).toHaveLength(0)
+  })
+
+  it('caps a client’s listen streams and closes them when its access ends', async () => {
+    const running = await start(new FakeCaller([searchProducts]))
+    const listen = () =>
+      new Promise<{ status: number; closed: Promise<void> }>((resolve, reject) => {
+        const body = JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'subscriptions/listen',
+          params: {
+            notifications: { toolsListChanged: true },
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': MODERN,
+              'io.modelcontextprotocol/clientInfo': { name: 'listener', version: '1' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          },
+        })
+        const req = httpRequest(
+          running.url,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${TOKEN}`,
+              'content-type': 'application/json',
+              accept: 'application/json, text/event-stream',
+              'mcp-protocol-version': MODERN,
+              'mcp-method': 'subscriptions/listen',
+            },
+          },
+          (res) => {
+            const closed = new Promise<void>((done) => {
+              res.on('close', () => done())
+              res.on('error', () => done())
+            })
+            res.resume()
+            resolve({ status: res.statusCode ?? 0, closed })
+          },
+        )
+        req.on('error', reject)
+        req.end(body)
+      })
+    const open = []
+    for (let i = 0; i < MAX_LISTENERS_PER_CLIENT; i++) open.push(await listen())
+    expect(open.map((l) => l.status)).toEqual(Array(MAX_LISTENERS_PER_CLIENT).fill(200))
+    const over = await listen()
+    expect(over.status).toBe(429)
+    await running.endSessions(() => true)
+    await Promise.all(open.map((l) => l.closed))
   })
 })

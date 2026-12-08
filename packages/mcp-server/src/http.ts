@@ -142,6 +142,8 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
   const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS
   // Map order is use order: a session is moved to the end each time it is used.
   const sessions = new Map<string, Session>()
+  // Counts endSessions calls, so a request authenticated before one is checked again.
+  let revocations = 0
   let port = 0
 
   const ownToolsFor = (identity: ClientIdentity): boolean => {
@@ -282,12 +284,19 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
     const sessionId = req.headers['mcp-session-id']
     if (sessionId === undefined) {
       if (req.method !== 'POST') return reject(res, 400, 'Bad request: no session')
+      const revokedBefore = revocations
       const body = await readBody(req)
       if (body === 'too-large') return reject(res, 413, 'Request body too large')
       if (body === 'not-json') return reject(res, 400, 'Parse error: Invalid JSON', {}, -32700)
       const via = transportFrom(req.headers[TRANSPORT_HEADER])
       // A 2026-07-28 request is answered on its own; anything else opens a 2025-era session.
-      if (await modern.serve(req, res, body.json, auth.identity, via)) return
+      // Access can end while the body arrives or a call waits: then the credential is checked again.
+      const stillAllowed = async (): Promise<boolean> => {
+        if (revocations === revokedBefore) return true
+        const again = await authenticated(req).catch(() => null)
+        return again !== null && again.ok && sameIdentity(again.identity, auth.identity)
+      }
+      if (await modern.serve(req, res, body.json, auth.identity, via, stillAllowed)) return
       return openSession(req, res, auth.identity, body.json)
     }
     const session = typeof sessionId === 'string' ? sessions.get(sessionId) : undefined
@@ -354,6 +363,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
       return skipped
     },
     async endSessions(match) {
+      revocations += 1
       const ids = [...sessions].filter(([, session]) => match(session.identity)).map(([id]) => id)
       await Promise.all([...ids.map((id) => closeSession(id, true)), modern.endCalls(match)])
       changed()
