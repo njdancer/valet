@@ -7,7 +7,7 @@
 // live run checks. Search and history use it.
 
 import { type AdapterManifest, parseManifest } from '@valet/core'
-import { apiOriginFor, REAL_ORIGIN } from './origins'
+import { apiOriginFor, consentHostsFor, REAL_ORIGIN } from './origins'
 
 export { REAL_API_ORIGIN, REAL_ORIGIN } from './origins'
 
@@ -31,14 +31,16 @@ export function createManifest({
     schemaVersion: 1,
     id: 'yahoo-finance',
     name: 'Yahoo Finance',
-    version: '0.1.0',
+    version: '0.2.0',
     description:
       'Stock, index, currency and crypto quotes from Yahoo Finance: prices, key statistics, symbol search and price history. No account needed.',
     home: `${origin}/`,
     navigation: [origin],
     // The site's own scripts, styles and images (s.yimg.com and dozens of ad hosts) stay blocked:
-    // the quote page's data is in its HTML, and nothing here needs the page to run.
-    egress: [new URL(origin).hostname, new URL(apiOrigin).hostname],
+    // the quote page's data is in its HTML, and nothing here needs the page to run. Yahoo's two
+    // consent hosts are in: Yahoo sends page loads through them now and then (src/consent.ts), and
+    // a load sent to a host off this list fails the call.
+    egress: [new URL(origin).hostname, new URL(apiOrigin).hostname, ...consentHostsFor(origin)],
     requests: [
       { method: 'GET', path: '/v1/finance/search', purpose: 'read', cacheSeconds: SEARCH_CACHE_SECONDS },
       {
@@ -71,11 +73,15 @@ export function createManifest({
         sideEffect: 'read',
       },
     ],
-    // Every tool makes at most two requests: a navigation (the tool page's first, to the home page)
-    // and one page load or API call. The gap is short of Woolworths' 10 s because Yahoo is built
-    // for heavy anonymous traffic, but it still paces: the API answered curl with 429 at once.
+    // A tool makes at most three requests of its own: the tool page's first navigation, to the
+    // home page; a page load or API call; and get_quote's chart API fallback. Each hop of a
+    // redirect counts too, and a load sent through the consent flow is three or four hops, a
+    // consent form's answer three more; the ceiling leaves room for that once, and the run ends
+    // well short of the per-minute cap either way. The gap is short of Woolworths' 10 s because
+    // Yahoo is built for heavy anonymous traffic, but it still paces: the API answered curl with
+    // 429 at once.
     limits: {
-      requestsPerRun: 3,
+      requestsPerRun: 12,
       minGapMs: 3000,
       gapJitterPercent: 50,
       requestsPerMinute: 12,

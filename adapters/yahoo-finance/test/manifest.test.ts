@@ -12,11 +12,18 @@ describe('the Yahoo Finance manifest', () => {
     expect(manifest.requests.every((r) => r.method === 'GET' && r.purpose === 'read')).toBe(true)
   })
 
-  it('reaches only the site and its API host', () => {
-    expect(createManifest().egress).toEqual(['finance.yahoo.com', 'query1.finance.yahoo.com'])
+  it('reaches only the site, its API host and its consent hosts', () => {
+    expect(createManifest().egress).toEqual([
+      'finance.yahoo.com',
+      'query1.finance.yahoo.com',
+      'guce.yahoo.com',
+      'consent.yahoo.com',
+    ])
     expect(createManifest({ origin: 'https://finance.yahoo.test' }).egress).toEqual([
       'finance.yahoo.test',
       'query1.finance.yahoo.test',
+      'guce.yahoo.test',
+      'consent.yahoo.test',
     ])
   })
 

@@ -21,6 +21,19 @@ describe('in the tool process', () => {
     expect(quote).toMatchObject({ symbol: '^GSPC', price: expect.any(Number) })
   })
 
+  it('get_quote goes through Yahoo’s consent redirects and answers a consent form', async () => {
+    const ctx = yahoo()
+    ctx.consent = 'redirect'
+    expect(await runInToolContext(script, 'get_quote', { symbol: 'AAPL' }, ctx)).toMatchObject({
+      symbol: 'AAPL',
+    })
+    ctx.consent = 'form'
+    expect(await runInToolContext(script, 'get_quote', { symbol: 'BHP.AX' }, ctx)).toMatchObject({
+      symbol: 'BHP.AX',
+    })
+    expect(ctx.clicks).toHaveLength(1)
+  })
+
   it('get_quote reports an unknown symbol as not-found', async () => {
     const ctx = yahoo()
     const failure = await runInToolContext(script, 'get_quote', { symbol: 'NOPE' }, ctx).catch((e) => e)

@@ -353,6 +353,11 @@ export class ElectronSessionDriver implements SessionDriver {
       slot.surface = surface
       const page = this.toolPageOn(surface)
       try {
+        // Opening home is a request to the site like any other, but it goes through the
+        // capability page's goto, which the filter takes as already paced, and no tool code paced
+        // it: a call that opens a fresh window (the first, or one after a failure closed the last)
+        // would otherwise reach the site without waiting its gap.
+        await this.paceHome()
         await page.goto(this.options.home)
       } catch (error) {
         surface.destroy()
@@ -893,6 +898,18 @@ export class ElectronSessionDriver implements SessionDriver {
       watcher.refused(refusal)
     } catch {
       // The breaker's own failure must not break the page; the next refusal reports again.
+    }
+  }
+
+  /** Waits the site's gap before opening home. A refused wait opens nothing. */
+  private async paceHome(): Promise<void> {
+    const watcher = this.watcher
+    if (watcher?.pace === undefined) return
+    try {
+      await watcher.pace()
+    } catch (error) {
+      if (error instanceof ValetError) throw error
+      throw new ValetError('navigate', 'unavailable')
     }
   }
 

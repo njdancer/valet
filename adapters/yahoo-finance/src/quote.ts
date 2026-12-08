@@ -7,6 +7,7 @@
 import { pathnameOf, type ToolContext, tool, ValetError } from '@valet/core'
 import { z } from 'zod'
 import { getApi } from './api'
+import { onConsentPage, passConsent } from './consent'
 import { siteUrl } from './origins'
 import { symbolSchema, symbolSegment } from './symbols'
 import { field, isoFromSeconds, num, path, round, str } from './values'
@@ -78,6 +79,14 @@ export const getQuote = tool({
 async function readQuotePage(ctx: ToolContext, symbol: string, url: string): Promise<Quote> {
   if (ctx.signal.aborted) throw new ValetError('tool-run', 'aborted')
   await ctx.page.goto(url)
+  // Yahoo may send the load through its consent pages. Outside Europe the redirects end back on
+  // the quote page by themselves; a consent form, once answered, may send the page elsewhere on
+  // the site, so the quote page is asked for again.
+  if (onConsentPage(ctx)) {
+    await passConsent(ctx)
+    await ctx.page.goto(url)
+    if (onConsentPage(ctx)) throw new ValetError('tool-run', 'site-changed')
+  }
   // A symbol the site doesn't know answers 404 and its inline script moves the page home.
   if (!(pathnameOf(ctx.page.currentUrl()) ?? '').startsWith('/quote/'))
     throw new ValetError('tool-run', 'not-found')
