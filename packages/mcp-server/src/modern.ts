@@ -1,0 +1,341 @@
+// The 2026-07-28 leg of the MCP endpoint (MCP SDK v2). That revision has no sessions: every
+// request carries the client's protocol version, name and capabilities, and is answered by a fresh
+// server built for the client its credential names. http.ts routes each request here or to the
+// 2025-era sessions by whether it carries that envelope (isLegacyRequest), after the same
+// authenticate hook, so both legs serve exactly the same tools to exactly the same clients.
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Readable } from 'node:stream'
+import type { ReadableStream as WebReadableStream } from 'node:stream/web'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import {
+  createMcpHandler,
+  isLegacyRequest,
+  type McpRequestContext,
+  McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
+} from '@modelcontextprotocol/server'
+import { z } from 'zod'
+import { type ClientIdentity, identityLabel } from './auth'
+import {
+  clientLabel,
+  type InstalledTools,
+  installTools,
+  recordRefusal,
+  SERVER_INSTRUCTIONS,
+  type ServerInfo,
+  type ServerOptions,
+} from './server'
+import { SKILLS_EXTENSION, SKILLS_TTL_MS, type Skill, servedSkills, skillEntry, TEST_SKILL } from './skills'
+import type { ClientTransport, ToolCaller } from './tool-caller'
+import type { HandlerExtra, ToolHost } from './tool-host'
+import { planTools, type ToolPlan } from './tool-names'
+
+/** How long a client that made a 2026-07-28 request counts as connected, with no sessions to show. */
+export const RECENT_CLIENT_MS = 10 * 60_000
+
+/** A client seen on the 2026-07-28 leg lately, as the app shows connected clients. */
+export interface RecentClient {
+  readonly identity: ClientIdentity
+  readonly transport: ClientTransport
+  readonly client: string
+  readonly at: number
+}
+
+export interface ModernEndpointOptions {
+  readonly caller: ToolCaller
+  readonly info: ServerInfo
+  /** The server options for one client's requests: the same as its 2025-era session would get. */
+  readonly optionsFor: (identity: ClientIdentity, via: ClientTransport) => ServerOptions
+  readonly skills?: readonly Skill[]
+  readonly maxBodyBytes: number
+  readonly now?: () => number
+  /** Called when a client is first seen, or seen again after RECENT_CLIENT_MS. Must not throw. */
+  readonly onClientsChanged?: () => void
+}
+
+export interface ModernEndpoint {
+  /**
+   * Answers one authenticated request whose body has been read, when it is a 2026-07-28 request.
+   * Returns false, having written nothing, for a 2025-era one.
+   */
+  serve(
+    req: IncomingMessage,
+    res: ServerResponse,
+    body: unknown,
+    identity: ClientIdentity,
+    via: ClientTransport,
+  ): Promise<boolean>
+  /** Re-reads every client's tools on its next request, and tells listening clients they changed. */
+  refresh(): void
+  /** Answers every running call of a matching client as aborted, and forgets the client. */
+  endCalls(match: (identity: ClientIdentity) => boolean): Promise<void>
+  recent(): readonly RecentClient[]
+  close(): Promise<void>
+}
+
+interface Caller {
+  readonly identity: ClientIdentity
+  readonly via: ClientTransport
+}
+
+interface Running {
+  readonly identity: ClientIdentity
+  readonly tools: InstalledTools
+  readonly inFlight: Set<Promise<unknown>>
+}
+
+/** The SDK's request handlers, as its Protocol keeps them (a private Map, by method). */
+type RequestHandler = (request: unknown, ctx: object) => Promise<unknown>
+
+function sdkHandlers(server: McpServer): Map<string, RequestHandler> | null {
+  const handlers = (server.server as unknown as { readonly _requestHandlers?: unknown })._requestHandlers
+  return handlers instanceof Map ? (handlers as Map<string, RequestHandler>) : null
+}
+
+function isErrorResult(result: unknown): boolean {
+  return typeof result === 'object' && result !== null && (result as { isError?: unknown }).isError === true
+}
+
+/** What an SDK v2 tool callback is handed, as far as Valet uses it. */
+interface ModernContext {
+  readonly mcpReq: {
+    readonly signal: AbortSignal
+    readonly _meta?: { readonly progressToken?: string | number } | undefined
+    readonly notify: (notification: { method: string; params?: Record<string, unknown> }) => Promise<void>
+  }
+}
+
+/** A 2026-07-28 server's tools, on SDK v2's McpServer. */
+function modernHost(server: McpServer, ran: WeakSet<object>): ToolHost {
+  return {
+    registerTool(name, config, callback) {
+      const tool = (
+        server.registerTool as unknown as (
+          name: string,
+          config: object,
+          cb: (args: unknown, ctx: ModernContext) => Promise<CallToolResult>,
+        ) => { remove(): void }
+      )(name, config, async (args, ctx) => {
+        ran.add(ctx)
+        const extra: HandlerExtra = {
+          signal: ctx.mcpReq.signal,
+          _meta: ctx.mcpReq._meta,
+          sendNotification: (notification) => ctx.mcpReq.notify(notification),
+        }
+        return callback(args, extra)
+      })
+      return { remove: () => tool.remove() }
+    },
+  }
+}
+
+/** Skills (SEP-2640) on a 2026-07-28 server: the same files and answers as registerSkills. */
+function registerModernSkills(server: McpServer, skills: readonly Skill[]): void {
+  const all = servedSkills(skills)
+  const byUri = new Map(all.map((s) => [s.uri, s]))
+  for (const skill of all) {
+    for (const file of skill.files) {
+      server.registerResource(
+        file.name,
+        file.uri,
+        {
+          mimeType: file.mimeType,
+          ...(file.uri === skill.uri ? { description: skill.frontmatter.description } : {}),
+        },
+        () => ({ contents: [{ uri: file.uri, mimeType: file.mimeType, text: file.text }] }),
+      )
+    }
+  }
+  const low = server.server as unknown as {
+    setRequestHandler(
+      method: string,
+      schemas: { params: z.ZodType },
+      handler: (params: Record<string, unknown> | undefined) => unknown,
+    ): void
+  }
+  low.setRequestHandler('skills/list', { params: z.object({}).passthrough().optional() }, () => ({
+    skills: all.map(skillEntry),
+    ttlMs: SKILLS_TTL_MS,
+    cacheScope: 'public',
+  }))
+  low.setRequestHandler('skills/get', { params: z.record(z.string(), z.unknown()).optional() }, (params) => {
+    const uri = params?.['uri']
+    const skill = typeof uri === 'string' ? byUri.get(uri) : undefined
+    if (skill === undefined) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unknown skill')
+    return { skill: skillEntry(skill), ttlMs: SKILLS_TTL_MS, cacheScope: 'public' }
+  })
+}
+
+/** The Node request's headers as a fetch Headers, repeated ones joined as HTTP allows. */
+function webHeaders(req: IncomingMessage): Headers {
+  const headers = new Headers()
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value === undefined) continue
+    headers.set(name, Array.isArray(value) ? value.join(', ') : value)
+  }
+  return headers
+}
+
+export function createModernEndpoint(options: ModernEndpointOptions): ModernEndpoint {
+  const now = options.now ?? Date.now
+  const callers = new WeakMap<Request, Caller>()
+  const plans = new Map<string, ToolPlan>()
+  const running = new Set<Running>()
+  const seen = new Map<string, RecentClient>()
+
+  const planFor = (identity: ClientIdentity): ToolPlan => {
+    const key = identityLabel(identity)
+    const cached = plans.get(key)
+    if (cached !== undefined) return cached
+    const plan = planTools(options.caller.listTools(identity))
+    plans.set(key, plan)
+    return plan
+  }
+
+  const factory = (ctx: McpRequestContext): McpServer => {
+    const caller = ctx.requestInfo === undefined ? undefined : callers.get(ctx.requestInfo)
+    // Only requests serve() handed over reach the handler, each with its caller.
+    if (caller === undefined) throw new Error('unauthenticated request')
+    const serverOptions = options.optionsFor(caller.identity, caller.via)
+    const server = new McpServer(
+      { name: options.info.name, version: options.info.version },
+      {
+        capabilities: { tools: { listChanged: true }, resources: {}, extensions: { [SKILLS_EXTENSION]: {} } },
+        instructions: SERVER_INSTRUCTIONS,
+      },
+    )
+    registerModernSkills(server, options.skills ?? serverOptions.skills ?? [TEST_SKILL])
+    const ran = new WeakSet<object>()
+    const clientName = (): string => clientLabel(server.server.getClientVersion()?.name)
+    const tools = installTools(
+      modernHost(server, ran),
+      options.caller,
+      clientName,
+      serverOptions,
+      planFor(caller.identity),
+    )
+    const entry: Running = { identity: caller.identity, tools, inFlight: new Set() }
+    running.add(entry)
+
+    // As createMcpServer: the SDK's answer is kept, and a refusal is recorded before it is sent.
+    const handlers = sdkHandlers(server)
+    const sdkCall = handlers?.get('tools/call')
+    if (handlers !== null && sdkCall !== undefined) {
+      handlers.set('tools/call', (request, handlerCtx) => {
+        const answered = (async () => {
+          let result: unknown
+          try {
+            result = await sdkCall(request, handlerCtx)
+          } catch (error) {
+            // SDK v2 answers an unknown tool with a protocol error rather than an error result.
+            if (!ran.has(handlerCtx))
+              await recordRefusal(options.caller, tools, request, clientName(), serverOptions)
+            throw error
+          }
+          if (isErrorResult(result) && !ran.has(handlerCtx))
+            await recordRefusal(options.caller, tools, request, clientName(), serverOptions)
+          return result
+        })()
+        entry.inFlight.add(answered)
+        void answered.then(
+          () => entry.inFlight.delete(answered),
+          () => entry.inFlight.delete(answered),
+        )
+        return answered
+      })
+    }
+    server.server.onclose = () => {
+      running.delete(entry)
+    }
+    return server
+  }
+
+  const handler = createMcpHandler(factory, {
+    legacy: 'reject',
+    maxRequestBodySize: options.maxBodyBytes,
+    // Never the error's message in a log: it can carry request or page content.
+    onerror: () => undefined,
+  })
+
+  const remember = (identity: ClientIdentity, via: ClientTransport, body: unknown): void => {
+    const meta = (body as { params?: { _meta?: Record<string, unknown> } } | null)?.params?._meta
+    const info = meta?.['io.modelcontextprotocol/clientInfo'] as { name?: unknown } | undefined
+    const key = `${identityLabel(identity)} ${via}`
+    const before = seen.get(key)
+    const at = now()
+    seen.delete(key)
+    seen.set(key, {
+      identity,
+      transport: via,
+      client: clientLabel(typeof info?.name === 'string' ? info.name : undefined),
+      at,
+    })
+    if (before === undefined || at - before.at > RECENT_CLIENT_MS) {
+      try {
+        options.onClientsChanged?.()
+      } catch {
+        // The app's listener is not ours to fail.
+      }
+    }
+  }
+
+  return {
+    async serve(req, res, body, identity, via) {
+      const url = `http://${req.headers.host ?? '127.0.0.1'}${req.url ?? '/'}`
+      const text = body === undefined ? undefined : JSON.stringify(body)
+      const aborted = new AbortController()
+      res.once('close', () => aborted.abort())
+      const request = new Request(url, {
+        method: req.method ?? 'GET',
+        headers: webHeaders(req),
+        ...(text === undefined || req.method === 'GET' || req.method === 'HEAD' ? {} : { body: text }),
+        signal: aborted.signal,
+      })
+      if (await isLegacyRequest(request, body, { maxRequestBodySize: options.maxBodyBytes })) return false
+      callers.set(request, { identity, via })
+      remember(identity, via, body)
+      const response = await handler.fetch(request, { parsedBody: body })
+      const headers: Record<string, string> = {}
+      response.headers.forEach((value, name) => {
+        headers[name] = value
+      })
+      res.writeHead(response.status, headers)
+      if (response.body === null) {
+        res.end()
+        return true
+      }
+      const stream = Readable.fromWeb(response.body as unknown as WebReadableStream)
+      await new Promise<void>((resolve) => {
+        stream.on('error', () => {
+          res.destroy()
+          resolve()
+        })
+        res.on('close', () => resolve())
+        stream.pipe(res)
+      })
+      return true
+    },
+    refresh() {
+      plans.clear()
+      handler.notify.toolsChanged()
+    },
+    async endCalls(match) {
+      for (const [key, client] of seen) if (match(client.identity)) seen.delete(key)
+      for (const key of [...plans.keys()]) plans.delete(key)
+      const ending = [...running].filter((entry) => match(entry.identity))
+      await Promise.all(ending.map((entry) => entry.tools.endCalls(entry.inFlight)))
+    },
+    recent() {
+      const cutoff = now() - RECENT_CLIENT_MS
+      for (const [key, client] of seen) if (client.at < cutoff) seen.delete(key)
+      return [...seen.values()]
+    },
+    async close() {
+      await handler.close()
+      running.clear()
+      seen.clear()
+    },
+  }
+}

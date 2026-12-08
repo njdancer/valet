@@ -188,6 +188,7 @@ export function installTools(
   caller: ToolCaller,
   clientName: () => string,
   options: ServerOptions = {},
+  firstPlan?: ToolPlan,
 ): InstalledTools {
   const newCallId = options.newCallId ?? randomUUID
   const progressIntervalMs = options.progressIntervalMs ?? PROGRESS_INTERVAL_MS
@@ -341,7 +342,8 @@ export function installTools(
     apply(plan)
     return plan.skipped
   }
-  refresh()
+  if (firstPlan === undefined) refresh()
+  else apply(firstPlan)
   return { lookup: (name) => known.get(name), refresh, apply, endCalls }
 }
 

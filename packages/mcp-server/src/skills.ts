@@ -83,10 +83,15 @@ interface ServedFile {
   readonly size: number
 }
 
-interface ServedSkill {
+export interface ServedSkill {
   readonly uri: string
   readonly frontmatter: Skill['frontmatter']
   readonly files: readonly ServedFile[]
+}
+
+/** Each skill's files, as the server serves them. */
+export function servedSkills(skills: readonly Skill[]): readonly ServedSkill[] {
+  return skills.map(served)
 }
 
 function served(skill: Skill): ServedSkill {
@@ -114,7 +119,8 @@ function served(skill: Skill): ServedSkill {
   }
 }
 
-function entry(skill: ServedSkill) {
+/** A skill as skills/list and skills/get describe it. */
+export function skillEntry(skill: ServedSkill) {
   return {
     uri: skill.uri,
     frontmatter: { ...skill.frontmatter },
@@ -138,7 +144,7 @@ const SkillsGetRequest = z.object({
  * the server connects; the capability is declared by the caller (createMcpServer).
  */
 export function registerSkills(server: McpServer, skills: readonly Skill[]): void {
-  const all = skills.map(served)
+  const all = servedSkills(skills)
   const byUri = new Map(all.map((s) => [s.uri, s]))
   for (const skill of all) {
     for (const file of skill.files) {
@@ -155,7 +161,7 @@ export function registerSkills(server: McpServer, skills: readonly Skill[]): voi
   }
   server.server.setRequestHandler(SkillsListRequest, () => ({
     resultType: 'complete',
-    skills: all.map(entry),
+    skills: all.map(skillEntry),
     ttlMs: SKILLS_TTL_MS,
     cacheScope: 'public',
   }))
@@ -163,6 +169,6 @@ export function registerSkills(server: McpServer, skills: readonly Skill[]): voi
     const uri = request.params?.['uri']
     const skill = typeof uri === 'string' ? byUri.get(uri) : undefined
     if (skill === undefined) throw new McpError(ErrorCode.InvalidParams, 'Unknown skill')
-    return { resultType: 'complete', skill: entry(skill), ttlMs: SKILLS_TTL_MS, cacheScope: 'public' }
+    return { resultType: 'complete', skill: skillEntry(skill), ttlMs: SKILLS_TTL_MS, cacheScope: 'public' }
   })
 }
