@@ -110,6 +110,12 @@ export type ProxyPolicy = (host: string, port: number) => boolean
 export interface PartitionSession {
   /** Sets the UA string and the Accept-Language header for every request the partition makes. */
   setUserAgent(userAgent: string, acceptLanguages: string): void
+  /**
+   * Has every request leave with its headers as Chrome would send them (chromeRequestHeaders):
+   * client hints `hints` on navigations, Accept-Language last. The session's only
+   * onBeforeSendHeaders listener.
+   */
+  presentAsChrome(hints: HeaderList): void
   /** Denies permission prompts and downloads. */
   harden(): void
   /**

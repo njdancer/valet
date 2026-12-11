@@ -151,6 +151,47 @@ export function pageIdentityHeaders(override: UserAgentOverride): HeaderList {
   ]
 }
 
+/**
+ * The low-entropy client hints Chrome puts first on every https navigation, in its order. Electron
+ * has no client-hints delegate, so its navigations go out without them while its fetch() sends
+ * them: a mismatch Imperva (Coles) refuses on the first request.
+ */
+export function navigationClientHints(override: UserAgentOverride): HeaderList {
+  const metadata = override.userAgentMetadata
+  return [
+    ['sec-ch-ua', metadata.brands.map(({ brand, version }) => `"${brand}";v="${version}"`).join(', ')],
+    ['sec-ch-ua-mobile', metadata.mobile ? '?1' : '?0'],
+    ['sec-ch-ua-platform', `"${metadata.platform}"`],
+  ]
+}
+
+/**
+ * A request's headers as Chrome would order them: a navigation (`mainFrame`, `subFrame`) that
+ * lacks client hints gets `hints` first, and Accept-Language goes last, after Accept-Encoding,
+ * where Chrome's network stack puts it (Electron's session language puts it after User-Agent).
+ * Everything else keeps its place. Electron keeps the object's key order on the wire.
+ */
+export function chromeRequestHeaders(
+  resourceType: string,
+  headers: Readonly<Record<string, string>>,
+  hints: HeaderList,
+): Record<string, string> {
+  const names = Object.keys(headers)
+  const has = (name: string) => names.some((n) => n.toLowerCase() === name)
+  const out: Record<string, string> = {}
+  if ((resourceType === 'mainFrame' || resourceType === 'subFrame') && !has('sec-ch-ua')) {
+    for (const [name, value] of hints) out[name] = value
+  }
+  let language: [string, string] | null = null
+  for (const name of names) {
+    const value = headers[name] as string
+    if (name.toLowerCase() === 'accept-language') language = [name, value]
+    else out[name] = value
+  }
+  if (language !== null) out[language[0]] = language[1]
+  return out
+}
+
 function chromeMajor(chromeVersion: string): number {
   const major = /^(\d+)\./.exec(chromeVersion)?.[1]
   if (major === undefined) throw new ValetError('manifest', 'invalid')

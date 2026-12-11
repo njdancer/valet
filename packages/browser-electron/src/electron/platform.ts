@@ -26,6 +26,7 @@ import type {
   DownloadEvent,
   FixtureResponse,
   FrameHandle,
+  HeaderList,
   KeyEvents,
   LoadResult,
   MouseInput,
@@ -42,6 +43,7 @@ import type {
   StorageValue,
   UserAgentOverride,
 } from '../platform'
+import { chromeRequestHeaders } from '../user-agent'
 
 /** The longest a screenshot may take before it is given up. */
 const SCREENSHOT_TIMEOUT_MS = 15_000
@@ -98,6 +100,18 @@ class ElectronPartition implements PartitionSession {
 
   setUserAgent(userAgent: string, acceptLanguages: string): void {
     this.ses.setUserAgent(userAgent, acceptLanguages)
+  }
+
+  presentAsChrome(hints: HeaderList): void {
+    this.ses.webRequest.onBeforeSendHeaders((details, callback) => {
+      try {
+        callback({
+          requestHeaders: chromeRequestHeaders(details.resourceType, details.requestHeaders, hints),
+        })
+      } catch {
+        callback({})
+      }
+    })
   }
 
   harden(): void {

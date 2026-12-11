@@ -57,6 +57,7 @@ import {
   chromeUserAgentOverride,
   cleanChromeUserAgent,
   LANGUAGES,
+  navigationClientHints,
   pageIdentityHeaders,
   type UserAgentMode,
 } from './user-agent'
@@ -821,6 +822,11 @@ export class ElectronSessionDriver implements SessionDriver {
     if (this.options.userAgent !== 'electron') {
       const userAgent = cleanChromeUserAgent(this.platform.chromeVersion, this.platform.os)
       session.setUserAgent(userAgent, LANGUAGES)
+      const { chromeVersion, os, systemVersion, arch } = this.platform
+      const brands = this.options.clientHints ?? 'chrome'
+      session.presentAsChrome(
+        navigationClientHints(chromeUserAgentOverride({ chromeVersion, os, systemVersion, arch }, brands)),
+      )
       // A service worker starts with the process default, which no session or page override
       // reaches in time. This is process-wide: a driver with Electron's own UA doesn't undo it.
       this.platform.setDefaultUserAgent(userAgent)

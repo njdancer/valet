@@ -342,14 +342,21 @@ test('both partitions present the clean Chrome UA, en-AU and Chrome’s brands b
     expect(sees.brands).toEqual(expect.arrayContaining(['Google Chrome', 'Chromium']))
     expect(engine.brands).not.toContain('Google Chrome')
   }
-  const seen = result.seen as { userAgent: string; acceptLanguage: string; clientHintBrands: string }[]
+  const seen = result.seen as {
+    userAgent: string
+    acceptLanguage: string
+    clientHintBrands: string
+    headerOrder: string[]
+  }[]
   expect(seen.length).toBeGreaterThanOrEqual(2)
   for (const request of seen) {
     expect(request.userAgent).toBe(ua)
     expect(request.userAgent).not.toMatch(/electron|e2e/i)
     expect(request.acceptLanguage).toBe('en-AU,en;q=0.9')
-    // Electron's Chromium sends no Sec-CH-UA header at all, unlike Chrome; recorded for D24a.
-    expect(request.clientHintBrands).toBe('')
+    // Electron's Chromium sends no Sec-CH-UA on a navigation by itself; the session adds Chrome's
+    // low-entropy hints, the same brands the page reports, in Chrome's order (Coles' Imperva wall).
+    expect(request.clientHintBrands).toBe((result.toolPageSees as { brandsHeader: string }).brandsHeader)
+    expectChromeNavigationOrder(request.headerOrder)
   }
 })
 
@@ -376,6 +383,26 @@ test('workers, service workers and cross-site frames present the same clean UA a
     expect(request.acceptLanguage, request.path).toBe('en-AU,en;q=0.9')
   }
 })
+
+/** Chrome's own order for a navigation: client hints first, Accept-Language after Accept-Encoding. */
+function expectChromeNavigationOrder(order: string[]): void {
+  const known = [
+    'sec-ch-ua',
+    'sec-ch-ua-mobile',
+    'sec-ch-ua-platform',
+    'upgrade-insecure-requests',
+    'user-agent',
+    'accept',
+    'sec-fetch-site',
+    'sec-fetch-mode',
+    'sec-fetch-user',
+    'sec-fetch-dest',
+    'accept-encoding',
+    'accept-language',
+  ]
+  expect(order.filter((name) => known.includes(name))).toEqual(known.filter((name) => order.includes(name)))
+  expect(order.slice(0, 3)).toEqual(['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform'])
+}
 
 /** A raw header list (rawHeaders: name, value, name, value…) as pairs, Cookie aside. */
 function wire(raw: string[] | undefined): [string, string][] {

@@ -51,7 +51,7 @@ import {
 } from './scratch-scripts'
 import { focusScript, pointScript } from './scripts'
 import { type PageField, pageFieldsScript, sensitivePage } from './sensitive-page'
-import { chromeUserAgentOverride, cleanChromeUserAgent, LANGUAGES } from './user-agent'
+import { chromeUserAgentOverride, cleanChromeUserAgent, LANGUAGES, navigationClientHints } from './user-agent'
 
 /** What a signed-in (granted) browser may send: reads only. */
 const READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -370,6 +370,8 @@ export class ScratchBrowser {
     session.harden()
     const userAgent = cleanChromeUserAgent(platform.chromeVersion, platform.os)
     session.setUserAgent(userAgent, LANGUAGES)
+    const identity = chromeUserAgentOverride(platform, 'chrome')
+    session.presentAsChrome(navigationClientHints(identity))
     let self: ScratchBrowser | null = null
     session.filterRequests((request) => (self === null ? false : self.allow(request)))
     // Only a session keeps what it downloads, signed in or not; any other scratch browser refuses them.
@@ -419,10 +421,7 @@ export class ScratchBrowser {
     for (const value of seeded) browser.cookieValues.add(value)
     self = browser
     try {
-      const { chromeVersion, os, systemVersion, arch } = platform
-      await surface.overrideUserAgent(
-        chromeUserAgentOverride({ chromeVersion, os, systemVersion, arch }, 'chrome'),
-      )
+      await surface.overrideUserAgent(identity)
       await surface.watchNetwork((response) => browser.record(response))
       if (options.rules.session === true) surface.onConsole((message) => browser.logConsole(message))
     } catch {

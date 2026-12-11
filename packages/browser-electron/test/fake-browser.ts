@@ -11,6 +11,7 @@ import type {
   DownloadEvent,
   FixtureResponse,
   FrameHandle,
+  HeaderList,
   KeyEvents,
   LoadResult,
   MouseInput,
@@ -386,6 +387,12 @@ export class FakeSession implements PartitionSession {
   setUserAgent(userAgent: string, acceptLanguages: string): void {
     this.userAgent = userAgent
     this.acceptLanguages = acceptLanguages
+  }
+
+  presentedHints: HeaderList | null = null
+
+  presentAsChrome(hints: HeaderList): void {
+    this.presentedHints = hints
   }
 
   harden(): void {

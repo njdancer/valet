@@ -30,9 +30,11 @@ test('with engine brands, both partitions’ client hints are the engine’s own
   }
   const seen = result.seen as { acceptLanguage: string; clientHintBrands: string }[]
   expect(seen.length).toBeGreaterThanOrEqual(2)
+  const brandsHeader = (result.toolPageSees as { brandsHeader: string }).brandsHeader
+  expect(brandsHeader).not.toContain('Google Chrome')
   for (const request of seen) {
     expect(request.acceptLanguage).toBe('en-AU,en;q=0.9')
-    // Electron sends no Sec-CH-UA header with or without the override: the brands reach only scripts.
-    expect(request.clientHintBrands).toBe('')
+    // Navigations carry the session's hints, naming the same brands as the page: the engine's own.
+    expect(request.clientHintBrands).toBe(brandsHeader)
   }
 })
