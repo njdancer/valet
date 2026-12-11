@@ -308,6 +308,18 @@ public enum CardModel {
       details.append(CardDetail(label: "Its reason", value: s.purpose, isClaim: true))
       // A `browse-…` id is a signed-in browser session's grant, not a draft (docs/agent-browser.md).
       details.append(CardDetail(label: s.draftId.hasPrefix("browse-") ? "Grant" : "Draft", value: s.draftId, isClaim: false))
+    case let .siteSignIn(s):
+      // A site with no adapter: the person signs in here, on the phone, and the session goes to
+      // the Mac for the agent (docs/agent-browser.md#phone-sign-in).
+      let host = s.origin.replacingOccurrences(of: "https://", with: "")
+      kindWord = "Sign in on this phone"
+      title = "Sign in to \(host) for \(agent.name)"
+      faceIDReason = "Sign in to a site for an agent"
+      risks.append((.strong, "After you approve, \(host) opens here. Sign in (or make an account); \(agent.name) then gets that session for \(s.minutes) minutes."))
+      risks.append((.neutral, "It isn\u{2019}t given your password or cookies, but it can see and do anything the site lets you. Nothing is kept: the next time, you sign in again."))
+      row("Opens", s.origin, .strong)
+      row("For", "\(s.minutes) minutes", .strong)
+      details.append(CardDetail(label: "Its reason", value: s.purpose, isClaim: true))
     case let .privateNetwork(s):
       kindWord = "Private network"
       let target = s.port.map { "\(s.address):\($0)" } ?? s.address

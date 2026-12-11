@@ -8,7 +8,7 @@
 // - Commands only tighten: pause remote, lock down, revoke a client, revoke a device (never the
 //   Mac). Undoing any of them is a `resume` approval.
 
-import { type PhoneToMacMessage, parsePhoneToMac } from '@valet/core'
+import { type PhoneToMacMessage, parsePhoneToMac, type SiteCookie } from '@valet/core'
 import type { AnswerResult, ApprovalBroker } from './broker'
 import type { DeviceStore } from './devices'
 
@@ -26,8 +26,10 @@ export interface SafetySwitches {
  * The service provides both; until it does, they are dropped.
  */
 export interface PhoneRequests {
-  ask(from: string, ask: Extract<PhoneToMacMessage, { type: 'ask' }>): Promise<void>
-  loginCode(from: string, handoffId: string, code: string): Promise<void>
+  ask?(from: string, ask: Extract<PhoneToMacMessage, { type: 'ask' }>): Promise<void>
+  loginCode?(from: string, handoffId: string, code: string): Promise<void>
+  /** The cookies of a phone sign-in the person approved (docs/agent-browser.md#phone-sign-in). */
+  siteSession?(from: string, requestId: string, cookies: readonly SiteCookie[]): Promise<void>
 }
 
 export type InboxResult =
@@ -35,7 +37,7 @@ export type InboxResult =
   | { readonly handled: 'decline'; readonly declined: boolean }
   | { readonly handled: 'command' }
   | { readonly handled: 'ack'; readonly ackSeq: number }
-  | { readonly handled: 'ask' | 'login-code' }
+  | { readonly handled: 'ask' | 'login-code' | 'site-session' }
   | { readonly handled: 'dropped'; readonly why: 'unknown-device' | 'malformed' | 'unsupported' }
 
 export class PhoneInbox {
@@ -86,13 +88,17 @@ export class PhoneInbox {
       case 'ack':
         return { handled: 'ack', ackSeq: message.ackSeq }
       case 'ask':
-        if (this.requests === null) return { handled: 'dropped', why: 'unsupported' }
+        if (this.requests?.ask === undefined) return { handled: 'dropped', why: 'unsupported' }
         await this.requests.ask(from, message)
         return { handled: 'ask' }
       case 'login-code':
-        if (this.requests === null) return { handled: 'dropped', why: 'unsupported' }
+        if (this.requests?.loginCode === undefined) return { handled: 'dropped', why: 'unsupported' }
         await this.requests.loginCode(from, message.handoffId, message.code)
         return { handled: 'login-code' }
+      case 'site-session':
+        if (this.requests?.siteSession === undefined) return { handled: 'dropped', why: 'unsupported' }
+        await this.requests.siteSession(from, message.requestId, message.cookies)
+        return { handled: 'site-session' }
     }
   }
 }

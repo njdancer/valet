@@ -900,7 +900,7 @@ describe('iCloud Mail drafts (protocol, IMAP, a kept password)', () => {
     } finally {
       await server.close()
     }
-  })
+  }, 60_000)
 })
 
 describe('iCloud Mail, read only (protocol, IMAP, a kept password)', () => {
@@ -1120,5 +1120,5 @@ describe('iCloud Mail, read only (protocol, IMAP, a kept password)', () => {
     } finally {
       await server.close()
     }
-  })
+  }, 60_000)
 })

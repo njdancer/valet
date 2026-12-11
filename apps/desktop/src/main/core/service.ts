@@ -8,7 +8,7 @@ import { copyFile, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { CertificateStore } from '@valet/acme'
 import { AdapterStore, type BuildRecord, type PackageRuntime } from '@valet/adapter-store'
-import type { ScratchRules } from '@valet/browser-electron'
+import type { CookieRecord, ScratchRules } from '@valet/browser-electron'
 import {
   type AdapterManifest,
   type ApprovalKind,
@@ -55,6 +55,7 @@ import {
   type SessionDriver,
   type SettingChoice,
   type SftpProtocol,
+  type SiteCookie,
   type SmtpProtocol,
   settingToolNames,
   sha256Hex,
@@ -914,10 +915,7 @@ export class AppService {
    * (`browse-…`, the browser-grant request's draftId): the agent and site asked for, and once the
    * person approves, until when.
    */
-  private readonly browsingGrants = new Map<
-    string,
-    { readonly client: string; readonly adapterId: string; until: number | null }
-  >()
+  private readonly browsingGrants = new Map<string, BrowsingGrant>()
   /** Repair tickets for installed adapters (docs/authoring-tools.md#repairs-pr-3), from the audit log. */
   private readonly repairTickets = new RepairTickets()
   /** Drafts agents are writing (docs/authoring-tools.md), and the tools over them once started. */
@@ -2819,6 +2817,9 @@ export class AppService {
             }
           },
         },
+        requests: {
+          siteSession: (from, requestId, cookies) => this.receiveSiteSession(from, requestId, cookies),
+        },
         approvePairing: async (pair) => {
           const asked = await broker.request('device-pair', { ...pair, platform: 'ios' }, { kind: 'person' })
           if (!asked.ok) return false
@@ -3244,6 +3245,16 @@ export class AppService {
             `An agent may browse ${name} signed in, read only, for ${subject.minutes} minutes. End it from the draft’s page.`,
           )
           this.emit('drafts-changed')
+        },
+      },
+      // A phone sign-in (docs/agent-browser.md#phone-sign-in): approved on the phone, which then
+      // signs in and sends its cookies (siteSession).
+      'site-sign-in': {
+        precheck: (subject) => this.phoneSignInFor(subject.siteId, subject.origin) !== null,
+        apply: async (subject) => {
+          const found = this.phoneSignInFor(subject.siteId, subject.origin)
+          if (found === null) return
+          found.grant.phone.approvedAt = this.deps.now()
         },
       },
       // A draft's scratch browser and live trials may reach one private address for a while (R21).
@@ -5283,8 +5294,12 @@ export class AppService {
   ): Promise<SignedInGrant | SignedInAsked | SignedInSigningIn> {
     if (this.lockedDown) throw new BrowserRefusal('Valet is locked down.')
     const adapter = this.adapter(ask.adapterId)
-    if (adapter === null)
-      throw new BrowserRefusal('No installed site has that id. valet_list_adapters lists them.')
+    if (adapter === null) {
+      if (ask.url !== undefined) return this.phoneSignInBrowsing(ask, ask.url)
+      throw new BrowserRefusal(
+        'No installed site has that id. valet_list_adapters lists them. For a site with no adapter, give its home page as `url`, and the person signs in to it on their phone.',
+      )
+    }
     const manifest = adapter.definition.manifest
     if (manifest.session.cookieDomains.length === 0 || Object.keys(manifest.secrets).length === 0)
       throw new BrowserRefusal(`${manifest.name} has no login, so there is nothing to sign in with.`)
@@ -5397,12 +5412,164 @@ export class AppService {
     return { status: 'asked', siteName: manifest.name, ref: asked.ref, expiresAt: asked.expiresAt }
   }
 
+  /**
+   * An agent's signed-in session on a site with no adapter (docs/agent-browser.md#phone-sign-in):
+   * the person signs in on their phone, which sends that browser's cookies. They are kept in
+   * memory for this grant only, and every new grant asks the phone again (Nick, 2026-12-11).
+   */
+  private async phoneSignInBrowsing(
+    ask: SignedInAsk,
+    url: string,
+  ): Promise<SignedInGrant | SignedInAsked | SignedInSigningIn> {
+    let origin: string
+    try {
+      const parsed = new URL(url)
+      if (parsed.protocol !== 'https:' || parsed.port !== '' || parsed.username !== '') throw new Error()
+      origin = parsed.origin
+    } catch {
+      throw new BrowserRefusal('`url` must be the site’s https home page, such as https://www.example.com/.')
+    }
+    const siteName = new URL(origin).hostname.replace(/^www\./, '')
+    const now = this.deps.now()
+    for (const [id, grant] of this.browsingGrants) {
+      if (grant.until !== null && grant.until <= now) this.browsingGrants.delete(id)
+      else if (grant.phone !== undefined && grant.phone.asked !== null && grant.phone.asked.expiresAt <= now)
+        this.browsingGrants.delete(id)
+    }
+    for (const grant of this.browsingGrants.values()) {
+      if (grant.client !== ask.client || grant.adapterId !== ask.adapterId || grant.phone === undefined)
+        continue
+      if (grant.phone.origin !== origin)
+        throw new BrowserRefusal(
+          `You already asked for ${ask.adapterId} at ${grant.phone.origin}. Use that url, or another site id.`,
+        )
+      if (grant.until !== null && grant.phone.cookies !== null)
+        return {
+          status: 'granted',
+          adapterId: ask.adapterId,
+          siteName,
+          cookieDomains: grant.phone.cookieDomains,
+          until: grant.until,
+          cookies: grant.phone.cookies,
+        }
+      if (grant.phone.approvedAt !== null)
+        return { status: 'signing-in', siteName, retryAfterMs: PHONE_SIGN_IN_RETRY_MS }
+      if (grant.phone.asked !== null)
+        return {
+          status: 'asked',
+          siteName,
+          ref: grant.phone.asked.ref,
+          expiresAt: new Date(grant.phone.asked.expiresAt).toISOString(),
+        }
+    }
+    const broker = this.approvalBroker
+    if (broker === null) throw new BrowserRefusal('Valet can’t ask for approvals right now.')
+    if (this.phones.status().phones.length === 0)
+      throw new BrowserRefusal(
+        'Signing in to a site with no adapter happens on the person’s phone, and no phone is paired with Valet.',
+      )
+    const purpose = ask.purpose.replace(/\s+/g, ' ').trim()
+    if (purpose.length < 3 || !isDisplayText(purpose))
+      throw new BrowserRefusal('Say in plain words what the session is for (3 to 200 characters).')
+    const grantId = `browse-${randomBytes(5).toString('hex')}`
+    const minutes = Math.min(Math.max(ask.minutes, 1), SIGNED_IN_LIMITS.maxMinutes)
+    const phone: PhoneSignIn = {
+      origin,
+      minutes,
+      asked: null,
+      approvedAt: null,
+      cookies: null,
+      cookieDomains: [],
+    }
+    const grant: BrowsingGrant = { client: ask.client, adapterId: ask.adapterId, until: null, phone }
+    this.browsingGrants.set(grantId, grant)
+    let asked: Awaited<ReturnType<typeof broker.request>>
+    try {
+      asked = await broker.request(
+        'site-sign-in',
+        { siteId: ask.adapterId, origin, purpose, minutes },
+        { kind: 'agent', clientId: ask.client, clientName: ask.clientName.slice(0, 100) },
+        {
+          agentNote: null,
+          display: {
+            client: {
+              label: ask.clientName.slice(0, 100),
+              badge: ask.client.startsWith('local:') ? 'local' : 'remote',
+            },
+          },
+        },
+      )
+    } catch (error) {
+      this.browsingGrants.delete(grantId)
+      throw error
+    }
+    if (!asked.ok) {
+      this.browsingGrants.delete(grantId)
+      throw new BrowserRefusal(
+        submitRefusal(asked.reason, asked.until).replace(/^Not submitted: /, 'Not asked: '),
+      )
+    }
+    phone.asked = { requestId: asked.requestId, ref: asked.ref, expiresAt: Date.parse(asked.expiresAt) }
+    this.emit('approvals-changed')
+    this.emit('attention-changed')
+    return { status: 'asked', siteName, ref: asked.ref, expiresAt: asked.expiresAt }
+  }
+
+  /** The waiting phone sign-in for a site and origin, unapproved or approved but not yet signed in. */
+  private phoneSignInFor(
+    siteId: string,
+    origin: string,
+  ): { readonly id: string; readonly grant: BrowsingGrant & { phone: PhoneSignIn } } | null {
+    for (const [id, grant] of this.browsingGrants)
+      if (
+        grant.adapterId === siteId &&
+        grant.phone !== undefined &&
+        grant.phone.origin === origin &&
+        grant.phone.cookies === null &&
+        grant.until === null
+      )
+        return { id, grant: grant as BrowsingGrant & { phone: PhoneSignIn } }
+    return null
+  }
+
+  /**
+   * A phone's cookies for a sign-in the person approved there. Taken once, only for an approved,
+   * unexpired request; held in memory for the grant's minutes, never written to disk or shown.
+   */
+  private async receiveSiteSession(
+    _from: string,
+    requestId: string,
+    cookies: readonly SiteCookie[],
+  ): Promise<void> {
+    if (this.lockedDown) return
+    const now = this.deps.now()
+    let found: (BrowsingGrant & { phone: PhoneSignIn }) | null = null
+    for (const grant of this.browsingGrants.values())
+      if (grant.phone?.asked?.requestId === requestId) found = grant as BrowsingGrant & { phone: PhoneSignIn }
+    if (found === null || found.phone.approvedAt === null || found.phone.cookies !== null) return
+    if (now - found.phone.approvedAt > PHONE_SIGN_IN_WINDOW_MS) return
+    const records = phoneCookieRecords(cookies, now / 1000)
+    if (records.length === 0) return
+    found.phone.cookies = records
+    found.phone.cookieDomains = [...new Set(records.map((c) => (c.domain ?? '').replace(/^\./, '')))].filter(
+      (d) => d.length > 0,
+    )
+    found.until = now + found.phone.minutes * 60_000
+    this.notifier.draftActivity(
+      `An agent may use ${found.phone.origin.replace(/^https:\/\//, '')} signed in as you for ${found.phone.minutes} minutes. Nothing is saved.`,
+    )
+    this.emit('attention-changed')
+  }
+
   /** Whether an agent's signed-in browsing of a site still stands: granted, unexpired, site installed. */
   private browsingGrantHolds(client: string, adapterId: string): boolean {
-    if (this.lockedDown || this.adapter(adapterId) === null) return false
+    if (this.lockedDown) return false
+    const installed = this.adapter(adapterId) !== null
     const now = this.deps.now()
     for (const grant of this.browsingGrants.values())
       if (
+        // A phone sign-in's grant stands for a site with no adapter; any other needs the adapter.
+        (grant.phone === undefined ? installed : grant.phone.cookies !== null) &&
         grant.client === client &&
         grant.adapterId === adapterId &&
         grant.until !== null &&
@@ -7600,4 +7767,47 @@ function httpsOrigins(items: readonly string[]): string[] {
     if (out.size >= 10) break
   }
   return [...out]
+}
+
+/** How long Valet waits for the phone's cookies after the person approves a phone sign-in. */
+const PHONE_SIGN_IN_WINDOW_MS = 30 * 60_000
+/** When an agent should ask again while the person is signing in on their phone. */
+const PHONE_SIGN_IN_RETRY_MS = 20_000
+
+/** A phone sign-in (docs/agent-browser.md#phone-sign-in), from the ask to the cookies. */
+interface PhoneSignIn {
+  readonly origin: string
+  minutes: number
+  /** The site-sign-in request, once made. */
+  asked: { readonly requestId: string; readonly ref: string; readonly expiresAt: number } | null
+  approvedAt: number | null
+  /** The phone's cookies, in memory only; null until they arrive. */
+  cookies: readonly CookieRecord[] | null
+  cookieDomains: readonly string[]
+}
+
+/** A signed-in browser session's grant: an installed site's, or a phone sign-in's (`phone`). */
+interface BrowsingGrant {
+  readonly client: string
+  readonly adapterId: string
+  until: number | null
+  readonly phone?: PhoneSignIn
+}
+
+/** The phone's cookies as the browser takes them, less any already expired at `nowSeconds`. */
+export function phoneCookieRecords(cookies: readonly SiteCookie[], nowSeconds: number): CookieRecord[] {
+  return cookies
+    .filter((c) => c.expires === null || c.expires > nowSeconds)
+    .map((c) => ({
+      name: c.name,
+      value: c.value,
+      domain: c.domain,
+      path: c.path,
+      hostOnly: !c.domain.startsWith('.'),
+      secure: c.secure,
+      httpOnly: c.httpOnly,
+      session: c.expires === null,
+      ...(c.expires === null ? {} : { expirationDate: c.expires }),
+      sameSite: c.sameSite === 'none' ? 'no_restriction' : c.sameSite,
+    }))
 }

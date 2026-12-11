@@ -2,7 +2,7 @@
 // The whole main-process wiring in plain Node: the real runtime, stores, audit log and auth flow,
 // with a fake driver, the test credential provider, a stand-in endpoint and a recording UI.
 
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -27,7 +27,9 @@ import {
   approvableOn,
   CredentialError,
   checkPackage,
+  decisionPayload,
   defineAdapter,
+  keyId,
   MAIL_SECRET,
   type MailReader,
   type ManifestInput,
@@ -37,6 +39,8 @@ import {
   parseManifest,
   SecretValue,
   type SessionDriver,
+  SIGNING_DOMAINS,
+  signingInput,
   ValetError,
 } from '@valet/core'
 import { MemoryKeychain, ValetKeys } from '@valet/credentials'
@@ -86,6 +90,7 @@ import type { SessionBrowser } from '../../src/main/core/agent-browser'
 import {
   type ApprovalBroker,
   adapterSettingSubject,
+  type DeviceStore,
   FileAnchor,
   type MacApprovalKeys,
   SoftwareSigner,
@@ -412,10 +417,17 @@ async function setup(
     dir,
     call,
     presence,
+    signer,
     advance: (ms: number) => {
       now += ms
     },
   }
+}
+
+/** A P-256 key pair, as a phone's Secure Enclave would hold one. */
+function p256(): { privateKey: import('node:crypto').KeyObject; spki: string } {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  return { privateKey, spki: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url') }
 }
 
 /** Waits for the review requests the service makes for versions waiting (fileReviewsSoon). */
@@ -3660,6 +3672,164 @@ describe('remote access', () => {
     await create()
     expect(broker.list().filter((p) => p.request.kind === 'browser-grant')).toHaveLength(0)
     expect(opened).toHaveLength(2)
+  })
+
+  it('signs an agent in to a site with no adapter through the phone, keeping the cookies in memory only', async () => {
+    const opened: ScratchRules[] = []
+    const s = await approved({
+      sessionBrowser: async (rules) => {
+        opened.push(rules)
+        const page = async () => ({
+          url: 'https://www.grocer.test/',
+          title: 'Grocer',
+          yaml: '- heading "Grocer"',
+          previous: null,
+          cut: false,
+        })
+        return {
+          go: page,
+          ariaSnapshot: page,
+          takeNotices: () => [],
+          takeDownloads: () => [],
+          url: () => 'https://www.grocer.test/',
+          isClosed: () => false,
+          onClosed: () => undefined,
+          close: () => undefined,
+        } as unknown as SessionBrowser
+      },
+    })
+    await s.service.remote.setHosts([HOST])
+    await s.service.remote.setEnabled(true)
+    const port = Number(new URL(s.service.remote.status().url as string).port)
+    const agent = approvedClient(s, ['browser.session_create'])
+    await s.api.remote.setTool('browser', 'session_create', true)
+    const client = await remoteClient(port, agent.token)
+    const create = async (url = 'https://www.grocer.test/') =>
+      (
+        await client.callTool({
+          name: 'browser_session_create',
+          arguments: { signedIn: { site: 'grocer', url, purpose: 'To do the weekly shop', minutes: 15 } },
+        })
+      ).structuredContent as {
+        session: string | null
+        approval?: { ref: string } | null
+        problem: string | null
+      }
+    // No phone yet: the sign-in can only happen on one.
+    expect((await create()).problem).toMatch(/no phone is paired/)
+    // Without a url, an unknown site is refused with how to ask.
+    const bare = (
+      await client.callTool({
+        name: 'browser_session_create',
+        arguments: { signedIn: { site: 'grocer', purpose: 'To do the weekly shop' } },
+      })
+    ).structuredContent as { problem: string }
+    expect(bare.problem).toMatch(/give its home page as `url`/)
+
+    const service = s.service as unknown as {
+      approvalBroker: ApprovalBroker
+      deviceStore: DeviceStore
+      receiveSiteSession(from: string, requestId: string, cookies: unknown[]): Promise<void>
+    }
+    const phone = { approval: p256(), transport: p256(), agreement: p256() }
+    const phoneId = keyId(phone.approval.spki)
+    const record = JSON.stringify({
+      v: 1,
+      deviceId: phoneId,
+      macId: service.deviceStore.macId,
+      role: 'phone',
+      platform: 'ios',
+      name: 'Test iPhone',
+      approvalKey: phone.approval.spki,
+      transportKey: phone.transport.spki,
+      agreementKey: phone.agreement.spki,
+      pairedAt: new Date().toISOString(),
+    })
+    await service.deviceStore.add({
+      payload: record,
+      signature: (await s.signer.sign(SIGNING_DOMAINS.deviceRecord, record, 'pair')) as string,
+    })
+
+    const asked = await create()
+    expect(asked.session).toBeNull()
+    expect(opened).toEqual([])
+    const broker = service.approvalBroker
+    const pending = broker.list().filter((p) => p.request.kind === 'site-sign-in')
+    expect(pending.map((p) => p.request.subject)).toEqual([
+      { siteId: 'grocer', origin: 'https://www.grocer.test', purpose: 'To do the weekly shop', minutes: 15 },
+    ])
+    const request = pending[0]
+    expect(asked.approval?.ref).toBe(request?.digest.slice(0, 4).toUpperCase())
+    // Only the phone can answer it; asking again shows the same card.
+    expect(approvableOn('site-sign-in', request?.request.subject as ApprovalSubject)).toEqual(['phone'])
+    expect((await create()).approval?.ref).toBe(asked.approval?.ref)
+    expect((await create('https://www.other.test/')).problem).toMatch(/already asked for grocer/)
+    const requestId = request?.request.id as string
+    // Cookies before the approval are ignored.
+    const cookie = (name: string, extra: Record<string, unknown> = {}) => ({
+      name,
+      value: `${name}-value-0123456789abcdef`,
+      domain: '.grocer.test',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      sameSite: 'lax',
+      expires: null,
+      ...extra,
+    })
+    await service.receiveSiteSession(phoneId, requestId, [cookie('early')])
+    const payload = decisionPayload({
+      v: 1,
+      decision: 'approve',
+      macId: service.deviceStore.macId,
+      requestId,
+      requestDigest: request?.digest as string,
+      deviceId: phoneId,
+      decidedAt: request?.request.createdAt as string,
+    })
+    const decision = {
+      payload,
+      signature: sign('sha256', signingInput(SIGNING_DOMAINS.approvalDecision, payload), {
+        key: phone.approval.privateKey,
+        dsaEncoding: 'ieee-p1363',
+      }).toString('base64url'),
+    }
+    expect(await broker.answer(decision, { via: 'phone', deviceId: phoneId })).toEqual({ ok: true })
+    // Approved, but the phone hasn't signed in yet: the agent is told to wait.
+    expect((await create()).problem).toMatch(/signing in to grocer\.test/i)
+    expect(opened).toEqual([])
+    await service.receiveSiteSession(phoneId, requestId, [
+      cookie('sid'),
+      cookie('auth0', {
+        domain: 'login.grocer.test',
+        sameSite: 'none',
+        expires: Date.parse(request?.request.createdAt as string) / 1000 + 3600,
+      }),
+      cookie('stale', { expires: 1 }),
+    ])
+    // A second hand-over for the same request is ignored.
+    await service.receiveSiteSession(phoneId, requestId, [cookie('later')])
+    const made = await create()
+    expect(made.session).toMatch(/^s[0-9a-f]{12}$/)
+    const rules = opened[0] as ScratchRules
+    expect(rules.signedIn?.adapterId).toBe('grocer')
+    expect(rules.signedIn?.cookieDomains).toEqual(['grocer.test', 'login.grocer.test'])
+    expect(rules.signedIn?.cookies?.map((c) => [c.name, c.hostOnly, c.sameSite, c.session])).toEqual([
+      ['sid', false, 'lax', true],
+      ['auth0', true, 'no_restriction', false],
+    ])
+    expect(rules.mayRequest(new URL('https://www.grocer.test/account'))).toBe(true)
+    // Nothing about the cookies reaches the agent.
+    expect(JSON.stringify(made)).not.toContain('value-0123456789')
+    // Nothing is written down: the grant and its cookies end with Valet.
+    expect(readFileSync(s.paths.audit, 'utf8')).not.toContain('value-0123456789')
+    // A second session under the same grant asks nothing new; a lockdown ends it.
+    await create()
+    expect(opened).toHaveLength(2)
+    expect(broker.list().filter((p) => p.request.kind === 'site-sign-in')).toHaveLength(0)
+    // A lockdown ends the grant and drops the cookies with it.
+    await s.api.app.setLockedDown(true)
+    expect((s.service as unknown as { browsingGrants: Map<string, unknown> }).browsingGrants.size).toBe(0)
   })
 
   it('records each message an agent moves in Mail, and the person puts it back once', async () => {

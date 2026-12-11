@@ -16,6 +16,7 @@ public final class FakeMac {
     case command(PhoneCommand)
     case ask(PhoneAsk)
     case loginCode(handoffId: String, code: String)
+    case siteSession(requestId: String, cookies: [SiteCookie])
   }
 
   public struct Site: Sendable {
@@ -367,6 +368,8 @@ public final class FakeMac {
       events.append(.ask(ask))
     case let .loginCode(_, handoffId, code):
       events.append(.loginCode(handoffId: handoffId, code: code))
+    case let .siteSession(_, requestId, cookies):
+      events.append(.siteSession(requestId: requestId, cookies: cookies))
     case let .command(_, command):
       events.append(.command(command))
       switch command {

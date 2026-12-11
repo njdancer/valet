@@ -562,6 +562,56 @@ final class PhoneModelTests: XCTestCase {
     XCTAssertEqual(model.handoffs.first?.confirmed, true)
   }
 
+  func testSignsInOnThePhoneAfterApprovingASiteSignIn() async throws {
+    setUp(.quiet)
+    world.mac.ask(.siteSignIn(id: "6E16xxxxxxxxxxxxxxxxxx"))
+    world.relay.drain()
+    time.advance(2)
+    let entry = try XCTUnwrap(card("6E16"))
+    XCTAssertEqual(entry.card.kind, .siteSignIn)
+    XCTAssertTrue(entry.card.needsReadTick, "a strong card: the agent can do anything the person could")
+    XCTAssertTrue(model.signIns.isEmpty, "nothing to sign in to before the approval")
+    XCTAssertFalse(model.sendSiteSession(entry.id, cookies: [cookie("early")]))
+    try await model.approve(entry.id, readTicked: true)
+    XCTAssertTrue(model.signIns.isEmpty, "not until the Mac takes the approval")
+    world.relay.drain()
+    XCTAssertEqual(card("6E16")?.state, .approvedHere)
+    let signIn = try XCTUnwrap(model.signIns.first)
+    XCTAssertEqual(signIn.origin, "https://www.coles.com.au")
+    XCTAssertTrue(model.signInOpen(signIn))
+    XCTAssertFalse(model.sendSiteSession(entry.id, cookies: [cookie("bad name")]), "nothing the Mac would take")
+    XCTAssertTrue(model.sendSiteSession(entry.id, cookies: [cookie("session", domain: ".coles.com.au"), cookie("bad name"), cookie("auth0", expires: nil)]))
+    XCTAssertFalse(model.sendSiteSession(entry.id, cookies: [cookie("again")]), "one hand-over per sign-in")
+    world.relay.drain()
+    XCTAssertEqual(world.mac.events.last, .siteSession(requestId: entry.id, cookies: [cookie("session", domain: ".coles.com.au"), cookie("auth0", expires: nil)]))
+    XCTAssertEqual(model.signIns.first?.confirmed, true)
+  }
+
+  func testASignInLapsesAfterHalfAnHour() async throws {
+    setUp(.quiet)
+    world.mac.ask(.siteSignIn(id: "6E17xxxxxxxxxxxxxxxxxx"))
+    world.relay.drain()
+    time.advance(2)
+    let entry = try XCTUnwrap(card("6E17"))
+    try await model.approve(entry.id, readTicked: true)
+    world.relay.drain()
+    time.advance(PhoneModel.signInWindow)
+    XCTAssertFalse(model.signInOpen(try XCTUnwrap(model.signIns.first)))
+    XCTAssertFalse(model.sendSiteSession(entry.id, cookies: [cookie("late")]))
+    model.dismissSignIn(entry.id)
+    XCTAssertTrue(model.signIns.isEmpty)
+  }
+
+  func testRoundTripsASiteSessionMessage() throws {
+    let message = PhoneToMac.siteSession(seq: 3, requestId: "6E16xxxxxxxxxxxxxxxxxx", cookies: [cookie("a"), cookie("b", expires: nil)])
+    XCTAssertEqual(try PhoneToMac.parse(message.text, macId: "mac"), message)
+    XCTAssertTrue(message.text.contains("\"type\":\"site-session\""))
+  }
+
+  private func cookie(_ name: String, domain: String = "www.coles.com.au", expires: Int? = 1_900_000_000) -> SiteCookie {
+    SiteCookie(name: name, value: "v-\(name.count)", domain: domain, path: "/", secure: true, httpOnly: true, sameSite: "lax", expires: expires)
+  }
+
   // MARK: The channel
 
   func testHoldsAGapUntilTheMissingMessageArrives() {

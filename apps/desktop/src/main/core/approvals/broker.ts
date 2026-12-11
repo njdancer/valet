@@ -54,6 +54,7 @@ export const AGENT_KINDS: readonly ApprovalKind[] = [
   'setting',
   'authoring-session',
   'browser-grant',
+  'site-sign-in',
   'private-network',
 ]
 /** Kinds only the person may ask for, at the Mac. */
@@ -736,7 +737,12 @@ export class ApprovalBroker {
               const request = parseRequestText(e.requestText)?.request
               if (request === undefined) return true
               const kind = request.kind
-              if (kind === 'remote-client' || kind === 'authoring-session' || kind === 'browser-grant')
+              if (
+                kind === 'remote-client' ||
+                kind === 'authoring-session' ||
+                kind === 'browser-grant' ||
+                kind === 'site-sign-in'
+              )
                 return false
               if (kind === 'agent-access')
                 return (request.subject as ApprovalSubject<'agent-access'>).capabilities.length === 0

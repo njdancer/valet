@@ -16,7 +16,7 @@ import {
   type RelayLink,
 } from './approvals/phone-channel'
 import { PhoneDoor } from './approvals/phone-door'
-import { PhoneInbox, type SafetySwitches } from './approvals/phone-inbox'
+import { PhoneInbox, type PhoneRequests, type SafetySwitches } from './approvals/phone-inbox'
 import type { MacSigner } from './approvals/signer'
 import type { BlindTunnel } from './blind-tunnel'
 
@@ -38,6 +38,8 @@ export interface PhonesParts {
   readonly devices: DeviceStore
   readonly signer: MacSigner
   readonly safety: SafetySwitches
+  /** What a phone may hand the Mac besides answers: a phone sign-in's cookies. */
+  readonly requests?: PhoneRequests
   readonly approvePairing: PhoneChannelOptions['approvePairing']
   readonly paired: (record: DeviceRecord) => Promise<void>
   readonly status: PhoneChannelOptions['status']
@@ -82,7 +84,7 @@ export class Phones implements PhoneOutbox {
       binding,
     )
     this.unavailable = null
-    const inbox = new PhoneInbox(parts.broker, parts.devices, parts.safety)
+    const inbox = new PhoneInbox(parts.broker, parts.devices, parts.safety, parts.requests ?? null)
     const door = new PhoneDoor({
       devices: parts.devices,
       origin: () => tunnel.origin,

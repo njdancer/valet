@@ -256,7 +256,15 @@ export interface ScratchRules {
    *   HEAD and OPTIONS leave it, and a payment, bank, password or security page closes it.
    * - An agent's signed-in session (`session`, docs/agent-browser.md) is otherwise unrestricted.
    */
-  readonly signedIn?: { readonly adapterId: string; readonly cookieDomains: readonly string[] }
+  readonly signedIn?: {
+    readonly adapterId: string
+    readonly cookieDomains: readonly string[]
+    /**
+     * The cookies to start with instead of the tool partition's: a phone sign-in's
+     * (docs/agent-browser.md#phone-sign-in), which Valet keeps in memory only.
+     */
+    readonly cookies?: readonly CookieRecord[]
+  }
   /**
    * An agent's browser session (docs/agent-browser.md): forms may post, as in any browser, and
    * the session's own cookie values are shown as they are, since they were set in it and are
@@ -385,8 +393,9 @@ export class ScratchBrowser {
     const grant = options.rules.signedIn
     if (grant !== undefined) {
       try {
-        const live = platform.session(partitionName('tool', grant.adapterId))
-        for (const cookie of cookiesForDomains(await live.getCookies(), grant.cookieDomains)) {
+        const source =
+          grant.cookies ?? (await platform.session(partitionName('tool', grant.adapterId)).getCookies())
+        for (const cookie of cookiesForDomains(source, grant.cookieDomains)) {
           if (secretLike(cookie.value)) seeded.push(cookie.value)
           await session.setCookie(cookieSetDetails(cookie))
         }

@@ -202,6 +202,19 @@ export function requestCard(request: Unsigned): RequestCard {
       line(s.purpose, 'neutral', 'Its reason', true)
       break
     }
+    case 'site-sign-in': {
+      const s = request.subject
+      kindWord = 'Sign in on this phone'
+      title = `Sign in to ${s.origin.replace(/^https:\/\//, '')} for an agent`
+      line(
+        "You sign in here, on the phone. The agent gets a browser signed in as you, but isn't given your password or cookies; it can see and do anything the site lets you.",
+        'strong',
+      )
+      line(`${s.minutes} minutes`, 'neutral', 'For')
+      line(s.origin, 'neutral', 'Site')
+      line(s.purpose, 'neutral', 'Its reason', true)
+      break
+    }
     case 'private-network': {
       const s = request.subject
       kindWord = 'Private network'

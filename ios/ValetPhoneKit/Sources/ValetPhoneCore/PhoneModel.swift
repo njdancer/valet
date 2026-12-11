@@ -98,6 +98,18 @@ public struct HandoffEntry: Identifiable, Equatable, Sendable {
   public var id: String { handoff.handoffId }
 }
 
+/// An approved `site-sign-in`: the person signs in to the site in a web view on this phone, and the
+/// web view's cookies go to the Mac for one agent's session (docs/agent-browser.md#phone-sign-in).
+public struct SignInEntry: Identifiable, Equatable, Sendable {
+  public let requestId: String
+  public let siteId: String
+  public let origin: String
+  public let approvedUptime: TimeInterval
+  public var sentSeq: Int?
+  public var confirmed: Bool
+  public var id: String { requestId }
+}
+
 public struct PendingCommand: Identifiable, Equatable, Sendable {
   public let seq: Int
   public let command: PhoneCommand
@@ -160,6 +172,10 @@ public final class PhoneModel {
   /// The relay stopped forwarding remote traffic to the Mac (a phone or the recovery page asked).
   public private(set) var relayLocked = false
   public private(set) var handoffs: [HandoffEntry] = []
+  /// Sign-ins approved here, waiting for the person to sign in (newest first).
+  public private(set) var signIns: [SignInEntry] = []
+  /// How long after approval the Mac takes a sign-in's cookies (PHONE_SIGN_IN_WINDOW_MS in the Mac app).
+  public static let signInWindow: TimeInterval = 30 * 60
   private let transport: RelayTransport
   /// Where Macs have their own address at the blind relay (docs/blind-relay.md#phones):
   /// `<macId>.<macDomain>`. A paired phone dials only that address; there is no other relay to
@@ -606,6 +622,7 @@ public final class PhoneModel {
     }
     for i in commands.indices where commands[i].seq == seq { commands[i].confirmed = true }
     for i in handoffs.indices where handoffs[i].sentSeq == seq { handoffs[i].confirmed = true }
+    for i in signIns.indices where signIns[i].sentSeq == seq { signIns[i].confirmed = true }
     touch()
   }
 
@@ -688,6 +705,11 @@ public final class PhoneModel {
     switch outcome {
     case .approved:
       cards[i].state = byMe && entry.sentApproval ? .approvedHere : (entry.sentSeq != nil ? .notUsed : .answeredElsewhere(.approved))
+      if byMe, entry.sentApproval, case let .success(parsed) = Requests.parse(entry.text), case let .siteSignIn(subject) = parsed.request.subject,
+        !signIns.contains(where: { $0.requestId == requestId })
+      {
+        signIns.insert(SignInEntry(requestId: requestId, siteId: subject.siteId, origin: subject.origin, approvedUptime: clock.uptime(), sentSeq: nil, confirmed: false), at: 0)
+      }
     case .declined:
       if entry.sentSeq == nil || !byMe {
         cards[i].state = status?.safety == .lockdown ? .lockedDown : (entry.sentSeq != nil ? .notUsed : .answeredElsewhere(.declined))
@@ -804,6 +826,36 @@ public final class PhoneModel {
     handoffs[i].sentSeq = send { .loginCode(seq: $0, handoffId: handoffId, code: clean) }
     touch()
     return true
+  }
+
+  /// Whether a sign-in can still send its cookies.
+  public func signInOpen(_ entry: SignInEntry) -> Bool {
+    entry.sentSeq == nil && clock.uptime() - entry.approvedUptime < Self.signInWindow
+  }
+
+  /// Sends the cookies of a finished sign-in to the Mac, once. Cookies the Mac wouldn't take are
+  /// left out rather than refusing them all. No Face ID: the approval already asked for it.
+  public func sendSiteSession(_ requestId: String, cookies: [SiteCookie]) -> Bool {
+    // An envelope holds about 130 kB of text, so cookies past a 100 kB budget are left out too.
+    var budget = 100_000
+    var usable: [SiteCookie] = []
+    for cookie in cookies where cookie.isValid && usable.count < SiteCookie.maxCount {
+      let size = JSON.serialize(cookie.json).utf8.count + 1
+      if size <= budget {
+        usable.append(cookie)
+        budget -= size
+      }
+    }
+    guard !usable.isEmpty, let i = signIns.firstIndex(where: { $0.requestId == requestId }), signInOpen(signIns[i]) else { return false }
+    signIns[i].sentSeq = send { .siteSession(seq: $0, requestId: requestId, cookies: usable) }
+    touch()
+    return signIns[i].sentSeq != nil
+  }
+
+  /// The person gave up on a sign-in: nothing is sent, and the agent's grant lapses on the Mac.
+  public func dismissSignIn(_ requestId: String) {
+    signIns.removeAll { $0.requestId == requestId }
+    touch()
   }
 
   /// J7 F1: asks the relay itself to stop forwarding to the Mac, which works while the Mac is away.
