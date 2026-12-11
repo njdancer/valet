@@ -37,7 +37,14 @@ struct NeedsYouView: View {
             }
           }
         }
-        if model.openCards.isEmpty && model.handoffs.isEmpty {
+        if !model.signIns.isEmpty {
+          Section(header: SectionHeader("Sign-ins")) {
+            ForEach(model.signIns) { entry in
+              SignInRow(model: model, entry: entry)
+            }
+          }
+        }
+        if model.openCards.isEmpty && model.handoffs.isEmpty && model.signIns.isEmpty {
           ContentUnavailableView(
             "Nothing needs you", systemImage: "checkmark.circle",
             description: Text("When an agent asks for something that matters, it shows up here.")

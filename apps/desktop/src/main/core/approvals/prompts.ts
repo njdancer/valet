@@ -21,6 +21,7 @@ const ACTIONS: Readonly<Record<ApprovalKind, string>> = {
   setting: 'change a setting',
   'authoring-session': 'let an agent use a signed-in session',
   'browser-grant': 'let an agent browse a site signed in',
+  'site-sign-in': 'sign in to a site on your phone for an agent',
   'private-network': "let an agent's scratch browser reach your home network",
   'irreversible-call': "confirm something that can't be undone",
   resume: 'resume Valet',

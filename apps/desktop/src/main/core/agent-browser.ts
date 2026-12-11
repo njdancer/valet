@@ -120,6 +120,8 @@ export interface SignedInAsk {
   readonly client: string
   readonly clientName: string
   readonly adapterId: string
+  /** A site with no adapter: its https origin, for the person to sign in to on their phone. */
+  readonly url?: string
   /** The agent's words, shown to the person as theirs. */
   readonly purpose: string
   readonly minutes: number
@@ -132,6 +134,8 @@ export interface SignedInGrant {
   readonly siteName: string
   readonly cookieDomains: readonly string[]
   readonly until: number
+  /** A phone sign-in's cookies, held in memory, instead of the installed adapter's. */
+  readonly cookies?: readonly CookieRecord[]
 }
 
 /** The grant holds, but Valet is signing the site in again first (feedback #37): call again later. */
@@ -311,7 +315,18 @@ const inputs = {
           site: z
             .string()
             .regex(/^[a-z][a-z0-9-]{1,63}$/)
-            .describe('The installed site’s adapter id, as valet_list_adapters gives it, e.g. "woolworths".'),
+            .describe(
+              'The installed site’s adapter id, as valet_list_adapters gives it, e.g. "woolworths". For a site Valet has no adapter for, a short id of your choosing for it, e.g. "coles", with `url`.',
+            ),
+          url: z
+            .string()
+            .url()
+            .max(200)
+            .regex(/^https:\/\/[a-z0-9.-]+\/?$/)
+            .optional()
+            .describe(
+              'Only for a site Valet has no adapter for: its https home page, e.g. "https://www.coles.com.au/". The person signs in to it on their phone (making an account if they need one), and the session is yours for `minutes`; nothing is saved, so each new grant asks them again.',
+            ),
           purpose: z
             .string()
             .trim()
@@ -331,7 +346,7 @@ const inputs = {
         .strict()
         .optional()
         .describe(
-          'Open the session signed in to an installed site as the person, once they approve on their phone or Mac.',
+          'Open the session signed in to a site as the person: an installed site once they approve on their phone or Mac, or any other site (with `url`) once they sign in to it on their phone.',
         ),
     })
     .strict()
@@ -572,6 +587,7 @@ type BrowserToolName = keyof typeof inputs
 
 interface SignedInInput {
   readonly site: string
+  readonly url?: string
   readonly purpose: string
   readonly minutes: number
 }
@@ -715,7 +731,9 @@ const DECLARATIONS: Record<BrowserToolName, { title: string; description: string
       'session: click, type, submit, any site. The first call asks the person to approve on their phone or Mac ' +
       'and answers with `approval` (tell them its ref); call again once they have. You aren’t given the ' +
       'credentials: the session’s cookie values and JWTs read [cookie] and [token] in what Valet shows you, and ' +
-      'browser_evaluate and the cookie and storage tools don’t work in one. It closes at the time the person approved.',
+      'browser_evaluate and the cookie and storage tools don’t work in one. It closes at the time the person approved. ' +
+      'For a site Valet has no adapter for, give `url` too: the person signs in to it (or makes an account) on their ' +
+      'phone, and calling again once they have opens the session.',
   },
   login_steps: {
     title: 'Run sign-in steps',
@@ -1318,6 +1336,7 @@ export class AgentBrowserService implements NativeTools {
         client,
         clientName,
         adapterId: signedIn.site,
+        ...(signedIn.url === undefined ? {} : { url: signedIn.url }),
         purpose: signedIn.purpose,
         minutes: signedIn.minutes,
       })
@@ -1336,7 +1355,14 @@ export class AgentBrowserService implements NativeTools {
         // only ever go to their own domains, as in any browser.
         network = (await this.deps.network?.(client).catch(() => DEFAULT_NETWORK)) ?? DEFAULT_NETWORK
         browser = await this.deps.open(
-          { ...rules, signedIn: { adapterId: grant.adapterId, cookieDomains: [...grant.cookieDomains] } },
+          {
+            ...rules,
+            signedIn: {
+              adapterId: grant.adapterId,
+              cookieDomains: [...grant.cookieDomains],
+              ...(grant.cookies === undefined ? {} : { cookies: grant.cookies }),
+            },
+          },
           network,
         )
       } else if (typeof site === 'string' && openLogin !== undefined) {

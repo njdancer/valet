@@ -546,6 +546,20 @@ describe('display text and revocation', () => {
     expect(parsePhoneToMac(command(macId), macId)).toBeNull()
     expect(parsePhoneToMac(command(phoneId), macId)).not.toBeNull()
   })
+
+  it('reads a phone sign-in’s cookies as the iPhone app writes them', () => {
+    // PhoneToMac.siteSession's text in ios/ValetPhoneKit (Relay.swift), key for key.
+    const text =
+      '{"type":"site-session","seq":3,"requestId":"6E16xxxxxxxxxxxxxxxxxx","cookies":[' +
+      '{"name":"session","value":"v-7","domain":".coles.com.au","path":"/","secure":true,"httpOnly":true,"sameSite":"lax","expires":1900000000},' +
+      '{"name":"auth0","value":"v-5","domain":"www.coles.com.au","path":"/","secure":true,"httpOnly":false,"sameSite":"none","expires":null}]}'
+    const parsed = parsePhoneToMac(JSON.parse(text), macId)
+    expect(parsed?.type).toBe('site-session')
+    const bad = JSON.parse(text)
+    bad.cookies[0].name = 'bad name'
+    expect(parsePhoneToMac(bad, macId)).toBeNull()
+    expect(parsePhoneToMac({ ...JSON.parse(text), cookies: [] }, macId)).toBeNull()
+  })
 })
 
 describe('a raw adapter’s irreversible call (raw confirmation)', () => {

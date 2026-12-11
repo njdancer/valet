@@ -299,18 +299,73 @@ public struct PhoneAsk: Equatable, Sendable {
   }
 }
 
+/// One cookie from the phone's sign-in web view (`siteCookieSchema` in core).
+public struct SiteCookie: Equatable, Sendable {
+  public static let maxCount = 300
+  public let name, value, domain, path: String
+  public let secure, httpOnly: Bool
+  /// lax, strict, none or unspecified.
+  public let sameSite: String
+  /// Unix seconds; nil for a session cookie.
+  public let expires: Int?
+
+  public init(name: String, value: String, domain: String, path: String, secure: Bool, httpOnly: Bool, sameSite: String, expires: Int?) {
+    self.name = name
+    self.value = value
+    self.domain = domain
+    self.path = path
+    self.secure = secure
+    self.httpOnly = httpOnly
+    self.sameSite = sameSite
+    self.expires = expires
+  }
+
+  static let namePattern = "[!#$%&'*+\\-.^_`|~0-9A-Za-z]{1,256}"
+  static let valuePattern = "[\\x21-\\x7e]*"
+  static let domainPattern = "\\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
+  static let pathPattern = "/[\\x21-\\x7e]{0,255}"
+
+  /// Whether the Mac would take it. The phone leaves out cookies it wouldn't, rather than lose them all.
+  public var isValid: Bool {
+    matches(name, SiteCookie.namePattern) && value.utf16.count <= 4096 && matches(value, SiteCookie.valuePattern)
+      && matches(domain, SiteCookie.domainPattern) && matches(path, SiteCookie.pathPattern)
+      && ["lax", "strict", "none", "unspecified"].contains(sameSite)
+  }
+
+  public var json: JSONValue {
+    .object([
+      ("name", .string(name)), ("value", .string(value)), ("domain", .string(domain)), ("path", .string(path)),
+      ("secure", .bool(secure)), ("httpOnly", .bool(httpOnly)), ("sameSite", .string(sameSite)),
+      ("expires", expires.map { .number(String($0)) } ?? .null),
+    ])
+  }
+
+  public static func parse(_ value: JSONValue, _ path: String) throws -> SiteCookie {
+    let f = try Fields(value, path: path, required: ["name", "value", "domain", "path", "secure", "httpOnly", "sameSite", "expires"])
+    let expires: Int? = try f.raw("expires").isNull ? nil : f.int("expires")
+    return SiteCookie(
+      name: try f.string("name", pattern: namePattern), value: try f.string("value", pattern: valuePattern, max: 4096),
+      domain: try f.string("domain", pattern: domainPattern), path: try f.string("path", pattern: pathPattern),
+      secure: try f.bool("secure"), httpOnly: try f.bool("httpOnly"),
+      sameSite: try f.oneOf("sameSite", ["lax", "strict", "none", "unspecified"]), expires: expires
+    )
+  }
+}
+
 public enum PhoneToMac: Equatable, Sendable {
   case approvalDecision(seq: Int, decision: SignedText)
   case approvalDecline(seq: Int, requestId: String, note: String?, stopAsking: Bool)
   case ask(seq: Int, ask: PhoneAsk)
   case loginCode(seq: Int, handoffId: String, code: String)
+  /// The cookies of an approved `site-sign-in`, signed in on this phone.
+  case siteSession(seq: Int, requestId: String, cookies: [SiteCookie])
   case command(seq: Int, command: PhoneCommand)
   case ack(seq: Int, ackSeq: Int)
 
   public var seq: Int {
     switch self {
     case let .approvalDecision(seq, _), let .approvalDecline(seq, _, _, _), let .ask(seq, _), let .loginCode(seq, _, _),
-      let .command(seq, _), let .ack(seq, _):
+      let .siteSession(seq, _, _), let .command(seq, _), let .ack(seq, _):
       return seq
     }
   }
@@ -335,6 +390,11 @@ public enum PhoneToMac: Equatable, Sendable {
     case let .loginCode(seq, handoffId, code):
       return JSON.serialize(.object([
         ("type", .string("login-code")), ("seq", n(seq)), ("handoffId", .string(handoffId)), ("code", .string(code)),
+      ]))
+    case let .siteSession(seq, requestId, cookies):
+      return JSON.serialize(.object([
+        ("type", .string("site-session")), ("seq", n(seq)), ("requestId", .string(requestId)),
+        ("cookies", .array(cookies.map(\.json))),
       ]))
     case let .command(seq, command):
       return JSON.serialize(.object([("type", .string("command")), ("seq", n(seq)), ("command", command.json)]))
@@ -370,6 +430,12 @@ public enum PhoneToMac: Equatable, Sendable {
       return .loginCode(
         seq: try f.int("seq", min: 1), handoffId: try f.string("handoffId", pattern: RelayProtocol.handoffId),
         code: try f.string("code", pattern: "[A-Za-z0-9-]{4,12}")
+      )
+    case "site-session":
+      let f = try Fields(value, path: type, required: ["type", "seq", "requestId", "cookies"])
+      return .siteSession(
+        seq: try f.int("seq", min: 1), requestId: try f.string("requestId", pattern: Patterns.requestId),
+        cookies: try f.array("cookies", min: 1, max: SiteCookie.maxCount, SiteCookie.parse)
       )
     case "command":
       let f = try Fields(value, path: type, required: ["type", "seq", "command"])

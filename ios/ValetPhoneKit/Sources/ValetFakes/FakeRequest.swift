@@ -138,6 +138,14 @@ public struct FakeRequest: Sendable {
     ]), requester: agent(claudeCode, "Claude Code"), agentNote: note, display: [client("Claude Code", "local"), ("domain", .string("woolworths.com.au"))])
   }
 
+  /// Phone sign-in: an agent wants a signed-in session to a site with no adapter yet.
+  public static func siteSignIn(id: String? = nil) -> FakeRequest {
+    FakeRequest(id: id, kind: .siteSignIn, subject: .object([
+      ("siteId", .string("coles")), ("origin", .string("https://www.coles.com.au")),
+      ("purpose", .string("Build this week's shop")), ("minutes", .number("30")),
+    ]), requester: agent(claudeApp, "Claude app"), agentNote: nil, display: [client("Claude app", "remote"), ("domain", .string("coles.com.au"))])
+  }
+
   public static func login(id: String? = nil) -> FakeRequest {
     FakeRequest(id: id, kind: .secretGrant, subject: .object([
       ("adapterId", .string("woolworths")), ("adapterHash", .string(hashA)), ("secret", .string("account")),

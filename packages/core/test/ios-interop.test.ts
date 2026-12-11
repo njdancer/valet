@@ -267,6 +267,17 @@ function requests(macId: string): ApprovalRequest[] {
       },
     },
     {
+      ...base('6E16', '2026-11-12T09:11:45.000Z'),
+      kind: 'site-sign-in',
+      tier: 'approve',
+      subject: {
+        siteId: 'coles',
+        origin: 'https://www.coles.com.au',
+        purpose: 'Woolworths is down, so to shop at Coles for you instead',
+        minutes: 30,
+      },
+    },
+    {
       ...base('8F20', '2026-11-12T08:42:00.000Z'),
       kind: 'irreversible-call',
       tier: 'approve-each-use',

@@ -120,6 +120,35 @@ wall built on HTTP methods and path words (2026-11-28) couldn't be asserted and 
 A draft's browser grant (docs/browser-grants.md, `mode: "read"`) is unchanged: read only, its own
 domains, and payment and password pages close it.
 
+### Phone sign-in
+
+For a site Valet has no adapter for (the "new vendor" journey, Coles, 2026-12-11), the person signs
+in on their iPhone and the agent gets that signed-in session. Nick chose this over a sign-in-only
+draft adapter: it needs no adapter, no Valet copy of the password, and works for sign-up too.
+
+- **The ask.** `browser_session_create { signedIn: { site, url, purpose, minutes } }`, where `site`
+  is a name of the agent's choosing (no installed adapter has it) and `url` the site's https
+  origin. Valet raises a `site-sign-in` request that only a phone can approve (it needs the web view
+  there), and answers `approval: { ref, expiresAt }`. With no phone paired it refuses at once.
+- **Always asks (Nick, 2026-12-11):** "saving of the login credentials is only something we would
+  do for a proper adapter". Nothing is saved: the grant and its cookies live in Valet's memory only,
+  each new grant asks the phone again, and a Valet restart or lockdown drops them.
+- **On the phone.** After the approval, Needs you shows "Sign in to {host}". It opens a web view
+  with a fresh, never-saved data store on the origin; the person signs in (or signs up) with their
+  password manager as usual and taps "I'm signed in". The phone sends every cookie of that store
+  (`site-session` in relay-protocol.ts, sealed to the Mac like every phone message) once, within
+  30 minutes of the approval. Cookies the Mac's schema would refuse, or past a 100 kB budget, are
+  left out. The phone keeps nothing after the Mac acknowledges it.
+- **On the Mac.** The cookies are taken only for an approved sign-in that has none yet, from a
+  paired phone. Until they arrive the agent's call answers "signing in on the phone" with a retry
+  time. Then each `browser_session_create` for that agent and site opens a session seeded with
+  them (`ScratchRules.signedIn.cookies`) until the grant's end. Everything in "Signed-in sessions"
+  above applies: no cookie, storage or evaluate tools, and cookie values scrubbed from what the
+  agent sees.
+- **Known risk:** the cookies come from iPhone WebKit and are used by Valet's Chromium on the Mac.
+  A site that binds its session to the browser (bot walls such as Imperva, device checks) may not
+  accept them; the live test with Coles tells.
+
 ## Tools
 
 | Tool                                                                          | What it does                                                                                                          |

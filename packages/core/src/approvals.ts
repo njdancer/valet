@@ -284,6 +284,22 @@ const subjects = {
     })
     .strict(),
   /**
+   * Sign in to a site Valet has no adapter for, on the phone (docs/agent-browser.md#phone-sign-in):
+   * once approved, the phone opens `origin` in a browser of its own, the person signs in (or makes
+   * an account) there, and the phone sends that browser's cookies, sealed to this Mac. Valet keeps
+   * them for `siteId`, and the agent that asked gets a signed-in session (as `browser-grant` full)
+   * for `minutes`. The agent never sees the password or the cookies.
+   */
+  'site-sign-in': z
+    .object({
+      siteId: adapterId,
+      origin,
+      /** The agent's own words for why, shown as theirs. */
+      purpose: displayText(200),
+      minutes: z.number().int().min(1).max(120),
+    })
+    .strict(),
+  /**
    * A draft's scratch browser or live trial reaching one private address (A's Private network
    * card, R21). Without it both refuse every private, loopback, link-local and tailnet address,
    * by relay.md's fetch rules. Lasts for one authoring session's length at most.
@@ -383,6 +399,8 @@ export function devApproves(kind: ApprovalKind, _subject: ApprovalSubject): bool
 function approvableByPeople(kind: ApprovalKind, subject: ApprovalSubject): readonly DeviceRole[] {
   // Pairing, and lifting a pause or lockdown: a stolen phone must not undo the person's own stop.
   if (kind === 'device-pair' || kind === 'resume') return ['mac']
+  // The sign-in happens in the phone's own browser, so only a phone can answer it.
+  if (kind === 'site-sign-in') return ['phone']
   if (kind === 'adapter-install') {
     const install = subject as ApprovalSubject<'adapter-install'>
     // Anything critical (unsandboxed, a command exception) is as good as unsandboxed: Mac only.
@@ -410,6 +428,7 @@ export const KIND_TIER: Readonly<Record<ApprovalKind, 'approve' | 'approve-each-
   setting: 'approve',
   'authoring-session': 'approve',
   'browser-grant': 'approve',
+  'site-sign-in': 'approve',
   'private-network': 'approve',
   'irreversible-call': 'approve-each-use',
   resume: 'approve',
@@ -427,6 +446,7 @@ export const APPROVAL_TTL_MS: Readonly<Record<ApprovalKind, number>> = {
   setting: 24 * 3600_000,
   'authoring-session': 30 * 60_000,
   'browser-grant': 30 * 60_000,
+  'site-sign-in': 30 * 60_000,
   'private-network': 30 * 60_000,
   'irreversible-call': 2 * 60_000,
   resume: 10 * 60_000,
@@ -586,6 +606,7 @@ export const approvalRequestSchema = z
     requestOf('setting'),
     requestOf('authoring-session'),
     requestOf('browser-grant'),
+    requestOf('site-sign-in'),
     requestOf('private-network'),
     requestOf('irreversible-call'),
     requestOf('resume'),

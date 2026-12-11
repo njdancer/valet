@@ -14,6 +14,7 @@ public enum ApprovalKind: String, CaseIterable, Sendable {
   case setting
   case authoringSession = "authoring-session"
   case browserGrant = "browser-grant"
+  case siteSignIn = "site-sign-in"
   case privateNetwork = "private-network"
   case irreversibleCall = "irreversible-call"
   case resume
@@ -27,7 +28,7 @@ public enum ApprovalKind: String, CaseIterable, Sendable {
     switch self {
     case .adapterInstall, .secretGrant, .credentialGrant, .toolEnable, .agentAccess, .setting: return 24 * 3600
     case .remoteClient, .resume: return 10 * 60
-    case .authoringSession, .browserGrant, .privateNetwork: return 30 * 60
+    case .authoringSession, .browserGrant, .siteSignIn, .privateNetwork: return 30 * 60
     case .irreversibleCall: return 2 * 60
     case .devicePair: return 5 * 60
     }
@@ -154,6 +155,15 @@ public enum ApprovalSubject: Equatable, Sendable {
     public let mode: String
     public let minutes: Int
   }
+  /// Sign in to a site with no adapter on this phone (docs/agent-browser.md#phone-sign-in): once
+  /// approved, the phone opens `origin`, the person signs in there, and the phone sends that
+  /// browser's cookies, sealed to the Mac.
+  public struct SiteSignIn: Equatable, Sendable {
+    public let siteId, origin: String
+    /// The agent's own words: a claim.
+    public let purpose: String
+    public let minutes: Int
+  }
   public struct IrreversibleCall: Equatable, Sendable {
     public let adapterId, adapterHash, tool, callId: String
     /// Which confirmation in the call this is: two in one call never share a request.
@@ -197,6 +207,7 @@ public enum ApprovalSubject: Equatable, Sendable {
   case setting(Setting)
   case authoringSession(AuthoringSession)
   case browserGrant(BrowserGrant)
+  case siteSignIn(SiteSignIn)
   case privateNetwork(PrivateNetwork)
   case irreversibleCall(IrreversibleCall)
   case resume(from: String)
@@ -367,6 +378,14 @@ public enum ApprovalSubject: Equatable, Sendable {
         origins: try f.strings("origins", min: 1, max: 10, pattern: Patterns.origin),
         purpose: try f.display("purpose", max: 200),
         mode: try f.string("mode", pattern: "read|full"),
+        minutes: try f.int("minutes", min: 1, max: 120)
+      ))
+    case .siteSignIn:
+      let f = try Fields(value, path: path, required: ["siteId", "origin", "purpose", "minutes"])
+      return .siteSignIn(SiteSignIn(
+        siteId: try f.string("siteId", pattern: Patterns.adapterId),
+        origin: try f.string("origin", pattern: Patterns.origin),
+        purpose: try f.display("purpose", max: 200),
         minutes: try f.int("minutes", min: 1, max: 120)
       ))
     case .privateNetwork:

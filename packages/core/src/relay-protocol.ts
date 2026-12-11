@@ -325,6 +325,29 @@ export const PHONE_ASKS = [
   'adapter.rollback',
 ] as const satisfies readonly AdminAction[]
 
+/** The most cookies one phone sign-in may hand over. */
+export const SITE_SESSION_MAX_COOKIES = 300
+
+/** One cookie of the phone's sign-in browser, as WebKit's cookie store gives it. */
+export const siteCookieSchema = z
+  .object({
+    name: z.string().regex(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,256}$/),
+    value: z
+      .string()
+      .max(4096)
+      .regex(/^[\x21-\x7e]*$/),
+    /** A host, with a leading dot for a cookie the site set for its subdomains too. */
+    domain: z.string().regex(/^\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/),
+    path: z.string().regex(/^\/[\x21-\x7e]{0,255}$/),
+    secure: z.boolean(),
+    httpOnly: z.boolean(),
+    sameSite: z.enum(['lax', 'strict', 'none', 'unspecified']),
+    /** Unix seconds; null for a session cookie. */
+    expires: z.number().nullable(),
+  })
+  .strict()
+export type SiteCookie = z.infer<typeof siteCookieSchema>
+
 export const phoneToMacMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('approval-decision'), seq, decision: signedTextSchema }).strict(),
   /** No. Needs no signature. The note goes to the agent; stopAsking refuses its requests for a while. */
@@ -372,6 +395,20 @@ export const phoneToMacMessageSchema = z.discriminatedUnion('type', [
       seq,
       handoffId: z.string().regex(/^[A-Za-z0-9_-]{8,40}$/),
       code: z.string().regex(/^[A-Za-z0-9-]{4,12}$/),
+    })
+    .strict(),
+  /**
+   * The cookies of the phone's own sign-in browser, after the person approved a `site-sign-in`
+   * request and signed in there (docs/agent-browser.md#phone-sign-in). Only from the phone that
+   * approved that request, only once, and only while it is approved and unexpired. Secrets: never
+   * logged, never shown to an agent.
+   */
+  z
+    .object({
+      type: z.literal('site-session'),
+      seq,
+      requestId: requestIdSchema,
+      cookies: z.array(siteCookieSchema).min(1).max(SITE_SESSION_MAX_COOKIES),
     })
     .strict(),
   /** A tightening command. Undoing any of them is a `resume` approval. The Mac's own id can't be revoked. */
