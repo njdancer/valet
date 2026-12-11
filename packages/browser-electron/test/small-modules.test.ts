@@ -5,7 +5,13 @@ import { partitionName, trialPartitionName } from '../src/partitions'
 import { sleep } from '../src/platform'
 import { CHROMIUM_SWITCHES, hardenProcess } from '../src/process-hardening'
 import { withTimeout } from '../src/timeout'
-import { chromeUserAgentOverride, cleanChromeUserAgent, LANGUAGES } from '../src/user-agent'
+import {
+  chromeRequestHeaders,
+  chromeUserAgentOverride,
+  cleanChromeUserAgent,
+  LANGUAGES,
+  navigationClientHints,
+} from '../src/user-agent'
 import { ManualTimers } from './fake-browser'
 
 describe('partitionName', () => {
@@ -147,6 +153,67 @@ describe('chromeUserAgentOverride', () => {
     expect(() => chromeUserAgentOverride({ ...MAC_ARM, chromeVersion: 'latest' }, 'engine')).toThrow(
       ValetError,
     )
+  })
+})
+
+describe('chromeRequestHeaders', () => {
+  // What Electron 44's session hands onBeforeSendHeaders for a top-level navigation.
+  const NAVIGATION = {
+    'Upgrade-Insecure-Requests': '1',
+    'User-Agent': 'UA',
+    'Accept-Language': 'en-AU,en;q=0.9',
+    Accept: 'text/html',
+    'Sec-Fetch-Site': 'none',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-User': '?1',
+    'Sec-Fetch-Dest': 'document',
+    'Accept-Encoding': 'gzip, deflate, br, zstd',
+  }
+  const hints = navigationClientHints(chromeUserAgentOverride(MAC_ARM, 'chrome'))
+
+  it('puts the client hints first on a navigation and Accept-Language last, as Chrome sends them', () => {
+    const out = chromeRequestHeaders('mainFrame', NAVIGATION, hints)
+    expect(Object.keys(out).map((name) => name.toLowerCase())).toEqual([
+      'sec-ch-ua',
+      'sec-ch-ua-mobile',
+      'sec-ch-ua-platform',
+      'upgrade-insecure-requests',
+      'user-agent',
+      'accept',
+      'sec-fetch-site',
+      'sec-fetch-mode',
+      'sec-fetch-user',
+      'sec-fetch-dest',
+      'accept-encoding',
+      'accept-language',
+    ])
+    expect(out['sec-ch-ua']).toContain('"Google Chrome";v="152"')
+    expect(out['sec-ch-ua-platform']).toBe('"macOS"')
+    expect(out['sec-ch-ua-mobile']).toBe('?0')
+    expect(out['Accept-Language']).toBe('en-AU,en;q=0.9')
+  })
+
+  it('gives a frame navigation the hints too', () => {
+    expect(Object.keys(chromeRequestHeaders('subFrame', NAVIGATION, hints))[0]).toBe('sec-ch-ua')
+  })
+
+  it('adds no hints to anything else, and none twice', () => {
+    const fetched = {
+      'sec-ch-ua-platform': '"macOS"',
+      'User-Agent': 'UA',
+      'sec-ch-ua': 'x',
+      'Accept-Language': 'en',
+      Accept: '*/*',
+    }
+    expect(Object.keys(chromeRequestHeaders('xhr', fetched, hints))).toEqual([
+      'sec-ch-ua-platform',
+      'User-Agent',
+      'sec-ch-ua',
+      'Accept',
+      'Accept-Language',
+    ])
+    expect(chromeRequestHeaders('mainFrame', fetched, hints)['sec-ch-ua']).toBe('x')
+    expect(Object.keys(chromeRequestHeaders('image', NAVIGATION, hints))).not.toContain('sec-ch-ua')
   })
 })
 

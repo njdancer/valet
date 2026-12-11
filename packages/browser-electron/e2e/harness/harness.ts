@@ -482,6 +482,7 @@ async function setup() {
         language: navigator.language,
         languages: navigator.languages,
         brands: navigator.userAgentData.brands.map((b) => b.brand),
+        brandsHeader: navigator.userAgentData.brands.map((b) => '"' + b.brand + '";v="' + b.version + '"').join(', '),
         hints: await navigator.userAgentData.getHighEntropyValues(
           ['architecture', 'bitness', 'formFactors', 'fullVersionList', 'model', 'platformVersion', 'wow64'],
         ),
@@ -510,11 +511,12 @@ async function setup() {
       control.destroy()
       const seen = driverRequests
         .filter((r) => r.path === '/' || r.path === '/robots.txt')
-        .map(({ path, userAgent, acceptLanguage, clientHintBrands }) => ({
+        .map(({ path, userAgent, acceptLanguage, clientHintBrands, headerOrder }) => ({
           path,
           userAgent,
           acceptLanguage,
           clientHintBrands,
+          headerOrder,
         }))
       return {
         chrome: process.versions.chrome,

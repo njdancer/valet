@@ -22,6 +22,8 @@ export interface Seen {
   readonly acceptLanguage: string
   /** The Sec-CH-UA client hint, or '' when none was sent. */
   readonly clientHintBrands: string
+  /** The header names in the order they arrived, lower case. */
+  readonly headerOrder: readonly string[]
 }
 
 export interface TestSite {
@@ -400,6 +402,7 @@ export async function startTestSite(): Promise<TestSite> {
       userAgent: request.headers['user-agent'] ?? '',
       acceptLanguage: request.headers['accept-language'] ?? '',
       clientHintBrands: String(request.headers['sec-ch-ua'] ?? ''),
+      headerOrder: request.rawHeaders.filter((_, i) => i % 2 === 0).map((name) => name.toLowerCase()),
     })
     const chunks: Buffer[] = []
     request.on('data', (chunk: Buffer) => chunks.push(chunk))
