@@ -400,8 +400,10 @@ function expectChromeNavigationOrder(order: string[]): void {
     'accept-encoding',
     'accept-language',
   ]
-  expect(order.filter((name) => known.includes(name))).toEqual(known.filter((name) => order.includes(name)))
-  expect(order.slice(0, 3)).toEqual(['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform'])
+  // The test site speaks HTTP/1.1, so Host and Connection lead; Chrome's own headers follow them.
+  const own = order.filter((name) => name !== 'host' && name !== 'connection')
+  expect(own.filter((name) => known.includes(name))).toEqual(known.filter((name) => own.includes(name)))
+  expect(own.slice(0, 3)).toEqual(['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform'])
 }
 
 /** A raw header list (rawHeaders: name, value, name, value…) as pairs, Cookie aside. */
